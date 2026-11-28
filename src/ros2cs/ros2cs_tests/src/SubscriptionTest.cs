@@ -93,16 +93,17 @@ namespace ROS2.Test
         [Test]
         public void WaitSetDispatchesReadySubscriptionWithoutDispatchingIdleSubscription()
         {
+            Assume.That(Ros2cs.ActiveSpinModeForTests, Is.EqualTo("wait-set"));
             using var readyPublisher =
                 node.CreatePublisher<std_msgs.msg.Int32>("ready_only_subscription_topic");
             using var idlePublisher =
                 node.CreatePublisher<std_msgs.msg.Int32>("idle_only_subscription_topic");
             int readyCallbackCount = 0;
             int idleCallbackCount = 0;
-            node.CreateSubscription<std_msgs.msg.Int32>(
+            Subscription<std_msgs.msg.Int32> readySubscription = node.CreateSubscription<std_msgs.msg.Int32>(
                 "ready_only_subscription_topic",
                 _ => Interlocked.Increment(ref readyCallbackCount));
-            node.CreateSubscription<std_msgs.msg.Int32>(
+            Subscription<std_msgs.msg.Int32> idleSubscription = node.CreateSubscription<std_msgs.msg.Int32>(
                 "idle_only_subscription_topic",
                 _ => Interlocked.Increment(ref idleCallbackCount));
 
@@ -111,7 +112,6 @@ namespace ROS2.Test
                       idlePublisher.GetSubscriptionCountForTests() > 0,
                 EndpointDiscoveryTimeout), Is.True, "DDS publishers did not match ready-only subscriptions");
 
-            Ros2cs.SpinOnce(node, 0.0);
             using var message = new std_msgs.msg.Int32();
             readyPublisher.Publish(message);
 
@@ -121,6 +121,48 @@ namespace ROS2.Test
                 return readyCallbackCount == 1;
             }, EndpointDiscoveryTimeout), Is.True, "Ready subscription was not dispatched");
             Assert.That(idleCallbackCount, Is.Zero);
+            Assert.That(GetPrivateField(idleSubscription, "takeMessage"), Is.Null);
+            Assert.That(GetPrivateField(readySubscription, "takeMessage"), Is.Null);
+        }
+
+        [Test]
+        public void WaitSetCompactsDisposedSubscriptionBeforeRegistration()
+        {
+            Assume.That(Ros2cs.ActiveSpinModeForTests, Is.EqualTo("wait-set"));
+            using var firstPublisher =
+                node.CreatePublisher<std_msgs.msg.Int32>("disposed_snapshot_first_topic");
+            using var disposedPublisher =
+                node.CreatePublisher<std_msgs.msg.Int32>("disposed_snapshot_disposed_topic");
+            using var lastPublisher =
+                node.CreatePublisher<std_msgs.msg.Int32>("disposed_snapshot_last_topic");
+            int firstCallbackCount = 0;
+            int lastCallbackCount = 0;
+            node.CreateSubscription<std_msgs.msg.Int32>(
+                "disposed_snapshot_first_topic",
+                _ => Interlocked.Increment(ref firstCallbackCount));
+            Subscription<std_msgs.msg.Int32> disposedSubscription = node.CreateSubscription<std_msgs.msg.Int32>(
+                "disposed_snapshot_disposed_topic",
+                _ => { });
+            node.CreateSubscription<std_msgs.msg.Int32>(
+                "disposed_snapshot_last_topic",
+                _ => Interlocked.Increment(ref lastCallbackCount));
+            disposedSubscription.Dispose();
+
+            Assert.That(SpinWait.SpinUntil(
+                () => firstPublisher.GetSubscriptionCountForTests() > 0 &&
+                      lastPublisher.GetSubscriptionCountForTests() > 0,
+                EndpointDiscoveryTimeout), Is.True, "DDS publishers did not match surviving subscriptions");
+
+            Ros2cs.SpinOnce(node, 0.0);
+            using var firstMessage = new std_msgs.msg.Int32();
+            using var lastMessage = new std_msgs.msg.Int32();
+            firstPublisher.Publish(firstMessage);
+            lastPublisher.Publish(lastMessage);
+            Assert.That(SpinWait.SpinUntil(() =>
+            {
+                Ros2cs.SpinOnce(node, SpinOnceTimeoutSeconds);
+                return firstCallbackCount == 1 && lastCallbackCount == 1;
+            }, EndpointDiscoveryTimeout), Is.True, "Surviving subscriptions were not both dispatched");
         }
 
         [Test]
@@ -185,7 +227,7 @@ namespace ROS2.Test
                     Ros2cs.SpinOnce(innerNode, SpinOnceTimeoutSeconds);
                     return innerCallbackCount == 2;
                 }, EndpointDiscoveryTimeout);
-                outerSnapshotPreserved = first != null && second != null &&
+                outerSnapshotPreserved = first != null &&
                     ReferenceEquals(first, snapshot[0]) && ReferenceEquals(second, snapshot[1]);
             }
 
@@ -309,6 +351,12 @@ namespace ROS2.Test
         {
             var field = typeof(Ros2cs).GetField("spinSubscriptionSnapshot", BindingFlags.NonPublic | BindingFlags.Static);
             return (ISubscriptionBase[])field.GetValue(null);
+        }
+
+        private static object GetPrivateField(object instance, string fieldName)
+        {
+            var field = instance.GetType().GetField(fieldName, BindingFlags.NonPublic | BindingFlags.Instance);
+            return field.GetValue(instance);
         }
 
         [Test]

@@ -137,6 +137,28 @@ namespace ROS2.Test
         }
 
         [Test]
+        public void ReadyOnlyDispatchSkipsIdleClientAndServiceTake()
+        {
+            Assume.That(Ros2cs.ActiveSpinModeForTests, Is.EqualTo("wait-set"));
+            using var readyService = Node.CreateService<AddTwoInts_Request, AddTwoInts_Response>(
+                SERVICE_NAME,
+                HandleRequest);
+            using var idleService = Node.CreateService<AddTwoInts_Request, AddTwoInts_Response>(
+                "phase_c_idle_service",
+                HandleRequest);
+            using var idleClient = Node.CreateClient<AddTwoInts_Request, AddTwoInts_Response>(
+                "phase_c_idle_client");
+
+            Task<AddTwoInts_Response> responseTask = Client.CallAsync(CreateRequest(4, 5));
+            SpinUntil(() => responseTask.IsCompleted, "Timed out waiting for the ready service response.");
+            using AddTwoInts_Response response = responseTask.Result;
+
+            Assert.That(response.Sum, Is.EqualTo(9));
+            Assert.That(GetPrivateField(idleClient, "responseScratchMessage"), Is.Null);
+            Assert.That(GetPrivateField(idleService, "requestMessage"), Is.Null);
+        }
+
+        [Test]
         public void ClientCallFromSpinCallbackThrows()
         {
             using var service = Node.CreateService<AddTwoInts_Request, AddTwoInts_Response>(
@@ -348,6 +370,14 @@ namespace ROS2.Test
 
             Assert.DoesNotThrow(() => Client.Dispose());
             Assert.That(throwingMessage.DisposeCalls, Is.EqualTo(1));
+        }
+
+        private static object GetPrivateField(object instance, string fieldName)
+        {
+            FieldInfo field = instance.GetType().GetField(
+                fieldName,
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            return field.GetValue(instance);
         }
 
         [Test]
