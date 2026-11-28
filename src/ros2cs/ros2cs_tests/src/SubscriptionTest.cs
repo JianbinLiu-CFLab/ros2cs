@@ -91,6 +91,39 @@ namespace ROS2.Test
         }
 
         [Test]
+        public void WaitSetDispatchesReadySubscriptionWithoutDispatchingIdleSubscription()
+        {
+            using var readyPublisher =
+                node.CreatePublisher<std_msgs.msg.Int32>("ready_only_subscription_topic");
+            using var idlePublisher =
+                node.CreatePublisher<std_msgs.msg.Int32>("idle_only_subscription_topic");
+            int readyCallbackCount = 0;
+            int idleCallbackCount = 0;
+            node.CreateSubscription<std_msgs.msg.Int32>(
+                "ready_only_subscription_topic",
+                _ => Interlocked.Increment(ref readyCallbackCount));
+            node.CreateSubscription<std_msgs.msg.Int32>(
+                "idle_only_subscription_topic",
+                _ => Interlocked.Increment(ref idleCallbackCount));
+
+            Assert.That(SpinWait.SpinUntil(
+                () => readyPublisher.GetSubscriptionCountForTests() > 0 &&
+                      idlePublisher.GetSubscriptionCountForTests() > 0,
+                EndpointDiscoveryTimeout), Is.True, "DDS publishers did not match ready-only subscriptions");
+
+            Ros2cs.SpinOnce(node, 0.0);
+            using var message = new std_msgs.msg.Int32();
+            readyPublisher.Publish(message);
+
+            Assert.That(SpinWait.SpinUntil(() =>
+            {
+                Ros2cs.SpinOnce(node, SpinOnceTimeoutSeconds);
+                return readyCallbackCount == 1;
+            }, EndpointDiscoveryTimeout), Is.True, "Ready subscription was not dispatched");
+            Assert.That(idleCallbackCount, Is.Zero);
+        }
+
+        [Test]
         public void RepeatedSpinOnceReusesSnapshotStorage()
         {
             node.CreateSubscription<std_msgs.msg.Int32>(

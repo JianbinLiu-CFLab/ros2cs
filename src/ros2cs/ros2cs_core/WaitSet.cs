@@ -444,6 +444,11 @@ namespace ROS2
       }
     }
 
+    internal bool IsReady(WaitSetEntityKind kind, ulong index)
+    {
+      return GetNativeHandleAddress(kind, index) != IntPtr.Zero;
+    }
+
     /// <summary>Convert managed timeouts to rcl nanoseconds without silent overflow.</summary>
     internal static long ToNanoseconds(TimeSpan timeout)
     {
