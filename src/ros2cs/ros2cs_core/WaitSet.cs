@@ -444,9 +444,52 @@ namespace ROS2
       }
     }
 
-    internal bool IsReady(WaitSetEntityKind kind, ulong index)
+    /// <summary>Compact a snapshot to entities whose native wait-set slots are ready.</summary>
+    internal int CompactReady<T>(T[] entities, int count, WaitSetEntityKind kind)
+      where T : class
     {
-      return GetNativeHandleAddress(kind, index) != IntPtr.Zero;
+      if (count == 0)
+      {
+        return 0;
+      }
+
+      lock (mutex)
+      {
+        if (disposed)
+        {
+          Array.Clear(entities, 0, count);
+          return 0;
+        }
+
+        IntPtr slots = GetNativeSlots(kind);
+        ulong capacity = GetNativeCapacity(kind);
+        if (slots == IntPtr.Zero ||
+            (ulong)count > capacity ||
+            count > Int32.MaxValue / IntPtr.Size)
+        {
+          Array.Clear(entities, 0, count);
+          return 0;
+        }
+
+        int readyCount = 0;
+        for (int i = 0; i < count; i++)
+        {
+          if (Marshal.ReadIntPtr(slots, checked(i * IntPtr.Size)) != IntPtr.Zero)
+          {
+            if (readyCount != i)
+            {
+              entities[readyCount] = entities[i];
+            }
+            readyCount++;
+          }
+        }
+
+        if (readyCount != count)
+        {
+          Array.Clear(entities, readyCount, count - readyCount);
+        }
+        return readyCount;
+      }
     }
 
     /// <summary>Convert managed timeouts to rcl nanoseconds without silent overflow.</summary>
