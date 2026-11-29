@@ -146,23 +146,48 @@ namespace ROS2.Test
             node.CreateSubscription<std_msgs.msg.Int32>(
                 "disposed_snapshot_last_topic",
                 _ => Interlocked.Increment(ref lastCallbackCount));
-            disposedSubscription.Dispose();
 
             Assert.That(SpinWait.SpinUntil(
                 () => firstPublisher.GetSubscriptionCountForTests() > 0 &&
                       lastPublisher.GetSubscriptionCountForTests() > 0,
                 EndpointDiscoveryTimeout), Is.True, "DDS publishers did not match surviving subscriptions");
 
-            Ros2cs.SpinOnce(node, 0.0);
             using var firstMessage = new std_msgs.msg.Int32();
             using var lastMessage = new std_msgs.msg.Int32();
             firstPublisher.Publish(firstMessage);
             lastPublisher.Publish(lastMessage);
-            Assert.That(SpinWait.SpinUntil(() =>
+
+            using var snapshotReady = new ManualResetEventSlim();
+            using var allowRegistration = new ManualResetEventSlim();
+            Ros2cs.SpinSnapshotReadyHookForTests = () =>
             {
-                Ros2cs.SpinOnce(node, SpinOnceTimeoutSeconds);
-                return firstCallbackCount == 1 && lastCallbackCount == 1;
-            }, EndpointDiscoveryTimeout), Is.True, "Surviving subscriptions were not both dispatched");
+                snapshotReady.Set();
+                if (!allowRegistration.Wait(EndpointDiscoveryTimeout))
+                {
+                    throw new TimeoutException("Spin registration was not released");
+                }
+            };
+
+            Task spinTask = null;
+            try
+            {
+                spinTask = Task.Run(() => Ros2cs.SpinOnce(node, SpinOnceTimeoutSeconds));
+                Assert.That(snapshotReady.Wait(EndpointDiscoveryTimeout), Is.True, "Spin snapshot was not captured");
+                disposedSubscription.Dispose();
+                allowRegistration.Set();
+
+                Assert.That(spinTask.Wait(EndpointDiscoveryTimeout), Is.True, "Spin did not finish after disposed registration");
+                Assert.That(spinTask.IsFaulted, Is.False, spinTask.Exception?.ToString());
+            }
+            finally
+            {
+                Ros2cs.SpinSnapshotReadyHookForTests = null;
+                allowRegistration.Set();
+                spinTask?.Wait(EndpointDiscoveryTimeout);
+            }
+
+            Assert.That(firstCallbackCount, Is.EqualTo(1));
+            Assert.That(lastCallbackCount, Is.EqualTo(1));
         }
 
         [Test]

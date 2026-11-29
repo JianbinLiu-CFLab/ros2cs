@@ -96,6 +96,9 @@ namespace ROS2
       get { return useDirectSpinFallback ? "direct" : "wait-set"; }
     }
 
+    /// <summary>Synchronize tests after the current spin snapshot has been captured.</summary>
+    internal static Action SpinSnapshotReadyHookForTests { get; set; }
+
     /// <summary>Enter the wait-set gate for explicit disposal or bounded finalization.</summary>
     internal static bool TryEnterWaitSetMutex(bool explicitDisposal)
     {
@@ -482,6 +485,12 @@ namespace ROS2
                 ref serviceCount);
             }
           }
+        }
+
+        Action snapshotReadyHook = SpinSnapshotReadyHookForTests;
+        if (snapshotReadyHook != null)
+        {
+          snapshotReadyHook();
         }
 
         if (subscriptionCount == 0 && clientCount == 0 && serviceCount == 0)
