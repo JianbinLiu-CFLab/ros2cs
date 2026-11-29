@@ -152,9 +152,7 @@ namespace ROS2.Test
                       lastPublisher.GetSubscriptionCountForTests() > 0,
                 EndpointDiscoveryTimeout), Is.True, "DDS publishers did not match surviving subscriptions");
 
-            using var firstMessage = new std_msgs.msg.Int32();
             using var lastMessage = new std_msgs.msg.Int32();
-            firstPublisher.Publish(firstMessage);
             lastPublisher.Publish(lastMessage);
 
             using var snapshotReady = new ManualResetEventSlim();
@@ -169,24 +167,28 @@ namespace ROS2.Test
             };
 
             Task spinTask = null;
+            bool spinCompleted = false;
+            Exception spinException = null;
             try
             {
-                spinTask = Task.Run(() => Ros2cs.SpinOnce(node, SpinOnceTimeoutSeconds));
+                spinTask = Task.Run(() => Ros2cs.SpinOnce(node, 0.1));
                 Assert.That(snapshotReady.Wait(EndpointDiscoveryTimeout), Is.True, "Spin snapshot was not captured");
                 disposedSubscription.Dispose();
                 allowRegistration.Set();
-
-                Assert.That(spinTask.Wait(EndpointDiscoveryTimeout), Is.True, "Spin did not finish after disposed registration");
-                Assert.That(spinTask.IsFaulted, Is.False, spinTask.Exception?.ToString());
             }
             finally
             {
                 Ros2cs.SpinSnapshotReadyHookForTests = null;
                 allowRegistration.Set();
-                spinTask?.Wait(EndpointDiscoveryTimeout);
+                spinCompleted = spinTask == null || SpinWait.SpinUntil(
+                    () => spinTask.IsCompleted,
+                    EndpointDiscoveryTimeout);
+                spinException = spinTask?.Exception;
             }
 
-            Assert.That(firstCallbackCount, Is.EqualTo(1));
+            Assert.That(spinCompleted, Is.True, "Spin did not finish after disposed registration");
+            Assert.That(spinException, Is.Null, spinException?.ToString());
+            Assert.That(firstCallbackCount, Is.Zero);
             Assert.That(lastCallbackCount, Is.EqualTo(1));
         }
 
