@@ -13,6 +13,7 @@
 // limitations under the License.
 
 using System;
+using System.Threading;
 using NUnit.Framework;
 using example_interfaces.srv;
 
@@ -55,6 +56,60 @@ namespace ROS2.Test
                 Assert.That(
                     waitSet.GetNativeHandleAddress(WaitSetEntityKind.Subscription, index),
                     Is.EqualTo(System.IntPtr.Zero));
+            }
+            finally
+            {
+                node?.Dispose();
+                Ros2cs.Shutdown();
+            }
+        }
+
+        [Test]
+        public void CompactReadyReturnsOnlyNativeReadyEntities()
+        {
+            Ros2cs.Init();
+            INode node = null;
+            try
+            {
+                node = Ros2cs.CreateNode("waitset_compact_ready_node");
+                using var readyPublisher =
+                    node.CreatePublisher<std_msgs.msg.Int32>("waitset_compact_ready_topic");
+                using var idlePublisher =
+                    node.CreatePublisher<std_msgs.msg.Int32>("waitset_compact_idle_topic");
+                var readySubscription = node.CreateSubscription<std_msgs.msg.Int32>(
+                    "waitset_compact_ready_topic",
+                    _ => { });
+                var idleSubscription = node.CreateSubscription<std_msgs.msg.Int32>(
+                    "waitset_compact_idle_topic",
+                    _ => { });
+
+                Assert.That(SpinWait.SpinUntil(
+                    () => readyPublisher.GetSubscriptionCountForTests() > 0 &&
+                          idlePublisher.GetSubscriptionCountForTests() > 0,
+                    TimeSpan.FromSeconds(10)), Is.True);
+
+                WaitSet waitSet = Ros2cs.GetWaitSetForTests();
+                waitSet.Resize(2, 0, 0);
+                Assert.That(
+                    waitSet.TryAddSubscription(readySubscription, out _),
+                    Is.EqualTo(AddResult.SUCCESS));
+                Assert.That(
+                    waitSet.TryAddSubscription(idleSubscription, out _),
+                    Is.EqualTo(AddResult.SUCCESS));
+
+                using var message = new std_msgs.msg.Int32();
+                readyPublisher.Publish(message);
+                Assert.That(waitSet.Wait(TimeSpan.FromSeconds(1)), Is.True);
+
+                ISubscriptionBase[] entities = { readySubscription, idleSubscription };
+                int readyCount = waitSet.CompactReady(
+                    entities,
+                    entities.Length,
+                    WaitSetEntityKind.Subscription);
+
+                Assert.That(readyCount, Is.EqualTo(1));
+                Assert.That(entities[0], Is.SameAs(readySubscription));
+                Assert.That(entities[1], Is.Null);
             }
             finally
             {

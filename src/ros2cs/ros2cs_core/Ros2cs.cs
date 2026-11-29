@@ -607,9 +607,12 @@ namespace ROS2
             }
             if (success)
             {
-              subscriptionCount = CompactReadySubscriptions(allSubscriptions, subscriptionCount);
-              clientCount = CompactReadyClients(allClients, clientCount);
-              serviceCount = CompactReadyServices(allServices, serviceCount);
+              subscriptionCount = WaitSet.CompactReady(
+                allSubscriptions, subscriptionCount, WaitSetEntityKind.Subscription);
+              clientCount = WaitSet.CompactReady(
+                allClients, clientCount, WaitSetEntityKind.Client);
+              serviceCount = WaitSet.CompactReady(
+                allServices, serviceCount, WaitSetEntityKind.Service);
             }
           }
         }
@@ -852,60 +855,6 @@ namespace ROS2
         throw new InvalidOperationException(
           "WaitSet " + entityType + " index " + index + " did not match snapshot index " + expectedIndex);
       }
-    }
-
-    private static int CompactReadySubscriptions(ISubscriptionBase[] subscriptions, int count)
-    {
-      if (count == 0)
-      {
-        return 0;
-      }
-      int readyCount = 0;
-      for (int i = 0; i < count; i++)
-      {
-        if (WaitSet.IsReady(WaitSetEntityKind.Subscription, (ulong)i))
-        {
-          subscriptions[readyCount++] = subscriptions[i];
-        }
-      }
-      Array.Clear(subscriptions, readyCount, count - readyCount);
-      return readyCount;
-    }
-
-    private static int CompactReadyClients(IClientBase[] clients, int count)
-    {
-      if (count == 0)
-      {
-        return 0;
-      }
-      int readyCount = 0;
-      for (int i = 0; i < count; i++)
-      {
-        if (WaitSet.IsReady(WaitSetEntityKind.Client, (ulong)i))
-        {
-          clients[readyCount++] = clients[i];
-        }
-      }
-      Array.Clear(clients, readyCount, count - readyCount);
-      return readyCount;
-    }
-
-    private static int CompactReadyServices(IServiceBase[] services, int count)
-    {
-      if (count == 0)
-      {
-        return 0;
-      }
-      int readyCount = 0;
-      for (int i = 0; i < count; i++)
-      {
-        if (WaitSet.IsReady(WaitSetEntityKind.Service, (ulong)i))
-        {
-          services[readyCount++] = services[i];
-        }
-      }
-      Array.Clear(services, readyCount, count - readyCount);
-      return readyCount;
     }
 
     /// <summary>Lazy-create the exception collection used by coordinated shutdown.</summary>
