@@ -96,6 +96,9 @@ namespace ROS2
       get { return useDirectSpinFallback ? "direct" : "wait-set"; }
     }
 
+    /// <summary>Synchronize tests after the current spin snapshot has been captured.</summary>
+    internal static Action SpinSnapshotReadyHookForTests { get; set; }
+
     /// <summary>Enter the wait-set gate for explicit disposal or bounded finalization.</summary>
     internal static bool TryEnterWaitSetMutex(bool explicitDisposal)
     {
@@ -484,6 +487,12 @@ namespace ROS2
           }
         }
 
+        Action snapshotReadyHook = SpinSnapshotReadyHookForTests;
+        if (snapshotReadyHook != null)
+        {
+          snapshotReadyHook();
+        }
+
         if (subscriptionCount == 0 && clientCount == 0 && serviceCount == 0)
         {
           return false;
@@ -526,21 +535,63 @@ namespace ROS2
               (ulong)clientCount,
               (ulong)serviceCount
             );
+            int registeredSubscriptionCount = 0;
             for (int i = 0; i < subscriptionCount; i++)
             {
-              AddResult result = WaitSet.TryAddSubscription(allSubscriptions[i], out ulong _);
+              ISubscriptionBase subscription = allSubscriptions[i];
+              AddResult result = WaitSet.TryAddSubscription(subscription, out ulong index);
               ThrowIfWaitSetFull(result, "subscription");
+              if (result == AddResult.DISPOSED)
+              {
+                allSubscriptions[i] = null;
+                continue;
+              }
+              ThrowIfWaitSetIndexMismatch(index, registeredSubscriptionCount, "subscription");
+              allSubscriptions[registeredSubscriptionCount++] = subscription;
             }
+            if (allSubscriptions != null && registeredSubscriptionCount < subscriptionCount)
+            {
+              Array.Clear(allSubscriptions, registeredSubscriptionCount, subscriptionCount - registeredSubscriptionCount);
+            }
+            subscriptionCount = registeredSubscriptionCount;
+            int registeredClientCount = 0;
             for (int i = 0; i < clientCount; i++)
             {
-              AddResult result = WaitSet.TryAddClient(allClients[i], out ulong _);
+              IClientBase client = allClients[i];
+              AddResult result = WaitSet.TryAddClient(client, out ulong index);
               ThrowIfWaitSetFull(result, "client");
+              if (result == AddResult.DISPOSED)
+              {
+                allClients[i] = null;
+                continue;
+              }
+              ThrowIfWaitSetIndexMismatch(index, registeredClientCount, "client");
+              allClients[registeredClientCount++] = client;
             }
+            if (allClients != null && registeredClientCount < clientCount)
+            {
+              Array.Clear(allClients, registeredClientCount, clientCount - registeredClientCount);
+            }
+            clientCount = registeredClientCount;
+            int registeredServiceCount = 0;
             for (int i = 0; i < serviceCount; i++)
             {
-              AddResult result = WaitSet.TryAddService(allServices[i], out ulong _);
+              IServiceBase service = allServices[i];
+              AddResult result = WaitSet.TryAddService(service, out ulong index);
               ThrowIfWaitSetFull(result, "service");
+              if (result == AddResult.DISPOSED)
+              {
+                allServices[i] = null;
+                continue;
+              }
+              ThrowIfWaitSetIndexMismatch(index, registeredServiceCount, "service");
+              allServices[registeredServiceCount++] = service;
             }
+            if (allServices != null && registeredServiceCount < serviceCount)
+            {
+              Array.Clear(allServices, registeredServiceCount, serviceCount - registeredServiceCount);
+            }
+            serviceCount = registeredServiceCount;
             try
             {
               waitSetWaitActive = true;
@@ -553,6 +604,12 @@ namespace ROS2
             finally
             {
               waitSetWaitActive = false;
+            }
+            if (success)
+            {
+              subscriptionCount = CompactReadySubscriptions(allSubscriptions, subscriptionCount);
+              clientCount = CompactReadyClients(allClients, clientCount);
+              serviceCount = CompactReadyServices(allServices, serviceCount);
             }
           }
         }
@@ -786,6 +843,69 @@ namespace ROS2
       {
         throw new InvalidOperationException("No space for " + entityType + " in WaitSet");
       }
+    }
+
+    private static void ThrowIfWaitSetIndexMismatch(ulong index, int expectedIndex, string entityType)
+    {
+      if (index != (ulong)expectedIndex)
+      {
+        throw new InvalidOperationException(
+          "WaitSet " + entityType + " index " + index + " did not match snapshot index " + expectedIndex);
+      }
+    }
+
+    private static int CompactReadySubscriptions(ISubscriptionBase[] subscriptions, int count)
+    {
+      if (count == 0)
+      {
+        return 0;
+      }
+      int readyCount = 0;
+      for (int i = 0; i < count; i++)
+      {
+        if (WaitSet.IsReady(WaitSetEntityKind.Subscription, (ulong)i))
+        {
+          subscriptions[readyCount++] = subscriptions[i];
+        }
+      }
+      Array.Clear(subscriptions, readyCount, count - readyCount);
+      return readyCount;
+    }
+
+    private static int CompactReadyClients(IClientBase[] clients, int count)
+    {
+      if (count == 0)
+      {
+        return 0;
+      }
+      int readyCount = 0;
+      for (int i = 0; i < count; i++)
+      {
+        if (WaitSet.IsReady(WaitSetEntityKind.Client, (ulong)i))
+        {
+          clients[readyCount++] = clients[i];
+        }
+      }
+      Array.Clear(clients, readyCount, count - readyCount);
+      return readyCount;
+    }
+
+    private static int CompactReadyServices(IServiceBase[] services, int count)
+    {
+      if (count == 0)
+      {
+        return 0;
+      }
+      int readyCount = 0;
+      for (int i = 0; i < count; i++)
+      {
+        if (WaitSet.IsReady(WaitSetEntityKind.Service, (ulong)i))
+        {
+          services[readyCount++] = services[i];
+        }
+      }
+      Array.Clear(services, readyCount, count - readyCount);
+      return readyCount;
     }
 
     /// <summary>Lazy-create the exception collection used by coordinated shutdown.</summary>

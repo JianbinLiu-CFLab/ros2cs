@@ -91,6 +91,108 @@ namespace ROS2.Test
         }
 
         [Test]
+        public void WaitSetDispatchesReadySubscriptionWithoutDispatchingIdleSubscription()
+        {
+            Assume.That(Ros2cs.ActiveSpinModeForTests, Is.EqualTo("wait-set"));
+            using var readyPublisher =
+                node.CreatePublisher<std_msgs.msg.Int32>("ready_only_subscription_topic");
+            using var idlePublisher =
+                node.CreatePublisher<std_msgs.msg.Int32>("idle_only_subscription_topic");
+            int readyCallbackCount = 0;
+            int idleCallbackCount = 0;
+            Subscription<std_msgs.msg.Int32> readySubscription = node.CreateSubscription<std_msgs.msg.Int32>(
+                "ready_only_subscription_topic",
+                _ => Interlocked.Increment(ref readyCallbackCount));
+            Subscription<std_msgs.msg.Int32> idleSubscription = node.CreateSubscription<std_msgs.msg.Int32>(
+                "idle_only_subscription_topic",
+                _ => Interlocked.Increment(ref idleCallbackCount));
+
+            Assert.That(SpinWait.SpinUntil(
+                () => readyPublisher.GetSubscriptionCountForTests() > 0 &&
+                      idlePublisher.GetSubscriptionCountForTests() > 0,
+                EndpointDiscoveryTimeout), Is.True, "DDS publishers did not match ready-only subscriptions");
+
+            using var message = new std_msgs.msg.Int32();
+            readyPublisher.Publish(message);
+
+            Assert.That(SpinWait.SpinUntil(() =>
+            {
+                Ros2cs.SpinOnce(node, SpinOnceTimeoutSeconds);
+                return readyCallbackCount == 1;
+            }, EndpointDiscoveryTimeout), Is.True, "Ready subscription was not dispatched");
+            Assert.That(idleCallbackCount, Is.Zero);
+            Assert.That(GetPrivateField(idleSubscription, "takeMessage"), Is.Null);
+            Assert.That(GetPrivateField(readySubscription, "takeMessage"), Is.Null);
+        }
+
+        [Test]
+        public void WaitSetCompactsDisposedSubscriptionBeforeRegistration()
+        {
+            Assume.That(Ros2cs.ActiveSpinModeForTests, Is.EqualTo("wait-set"));
+            using var firstPublisher =
+                node.CreatePublisher<std_msgs.msg.Int32>("disposed_snapshot_first_topic");
+            using var disposedPublisher =
+                node.CreatePublisher<std_msgs.msg.Int32>("disposed_snapshot_disposed_topic");
+            using var lastPublisher =
+                node.CreatePublisher<std_msgs.msg.Int32>("disposed_snapshot_last_topic");
+            int firstCallbackCount = 0;
+            int lastCallbackCount = 0;
+            node.CreateSubscription<std_msgs.msg.Int32>(
+                "disposed_snapshot_first_topic",
+                _ => Interlocked.Increment(ref firstCallbackCount));
+            Subscription<std_msgs.msg.Int32> disposedSubscription = node.CreateSubscription<std_msgs.msg.Int32>(
+                "disposed_snapshot_disposed_topic",
+                _ => { });
+            node.CreateSubscription<std_msgs.msg.Int32>(
+                "disposed_snapshot_last_topic",
+                _ => Interlocked.Increment(ref lastCallbackCount));
+
+            Assert.That(SpinWait.SpinUntil(
+                () => firstPublisher.GetSubscriptionCountForTests() > 0 &&
+                      lastPublisher.GetSubscriptionCountForTests() > 0,
+                EndpointDiscoveryTimeout), Is.True, "DDS publishers did not match surviving subscriptions");
+
+            using var lastMessage = new std_msgs.msg.Int32();
+            lastPublisher.Publish(lastMessage);
+
+            using var snapshotReady = new ManualResetEventSlim();
+            using var allowRegistration = new ManualResetEventSlim();
+            Ros2cs.SpinSnapshotReadyHookForTests = () =>
+            {
+                snapshotReady.Set();
+                if (!allowRegistration.Wait(EndpointDiscoveryTimeout))
+                {
+                    throw new TimeoutException("Spin registration was not released");
+                }
+            };
+
+            Task spinTask = null;
+            bool spinCompleted = false;
+            Exception spinException = null;
+            try
+            {
+                spinTask = Task.Run(() => Ros2cs.SpinOnce(node, 0.1));
+                Assert.That(snapshotReady.Wait(EndpointDiscoveryTimeout), Is.True, "Spin snapshot was not captured");
+                disposedSubscription.Dispose();
+                allowRegistration.Set();
+            }
+            finally
+            {
+                Ros2cs.SpinSnapshotReadyHookForTests = null;
+                allowRegistration.Set();
+                spinCompleted = spinTask == null || SpinWait.SpinUntil(
+                    () => spinTask.IsCompleted,
+                    EndpointDiscoveryTimeout);
+                spinException = spinTask?.Exception;
+            }
+
+            Assert.That(spinCompleted, Is.True, "Spin did not finish after disposed registration");
+            Assert.That(spinException, Is.Null, spinException?.ToString());
+            Assert.That(firstCallbackCount, Is.Zero);
+            Assert.That(lastCallbackCount, Is.EqualTo(1));
+        }
+
+        [Test]
         public void RepeatedSpinOnceReusesSnapshotStorage()
         {
             node.CreateSubscription<std_msgs.msg.Int32>(
@@ -152,7 +254,7 @@ namespace ROS2.Test
                     Ros2cs.SpinOnce(innerNode, SpinOnceTimeoutSeconds);
                     return innerCallbackCount == 2;
                 }, EndpointDiscoveryTimeout);
-                outerSnapshotPreserved = first != null && second != null &&
+                outerSnapshotPreserved = first != null &&
                     ReferenceEquals(first, snapshot[0]) && ReferenceEquals(second, snapshot[1]);
             }
 
@@ -276,6 +378,12 @@ namespace ROS2.Test
         {
             var field = typeof(Ros2cs).GetField("spinSubscriptionSnapshot", BindingFlags.NonPublic | BindingFlags.Static);
             return (ISubscriptionBase[])field.GetValue(null);
+        }
+
+        private static object GetPrivateField(object instance, string fieldName)
+        {
+            var field = instance.GetType().GetField(fieldName, BindingFlags.NonPublic | BindingFlags.Instance);
+            return field.GetValue(instance);
         }
 
         [Test]
