@@ -75,6 +75,7 @@ if(BUILD_TESTING)
     src/InitShutdownTest.cs
     src/LargeMessageTest.cs
     src/MessagesTest.cs
+    src/NativeLifecycleContractTest.cs
     src/NodeTest.cs
     src/NativeMethodsTest.cs
     src/Ros2csCommonTest.cs

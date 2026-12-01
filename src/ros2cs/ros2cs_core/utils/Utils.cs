@@ -16,6 +16,7 @@
 // Modifications by Jianbin Liu:
 // - Split rcl exception throwing so callers can inspect/filter native error messages.
 // - Ensured native error strings are released even if managed marshaling fails.
+// - Added non-throwing rcl exception creation for release paths that collect errors.
 
 using System;
 using System.Collections.Generic;
@@ -41,16 +42,22 @@ namespace ROS2
     /// <summary>Throw a typed managed exception for an rcl return code and supplied error text.</summary>
     internal static void ThrowRclException(int ret, string errorMessage)
     {
+      throw CreateRclException(ret, errorMessage);
+    }
+
+    /// <summary>Create the typed managed exception for an rcl return code without throwing it.</summary>
+    internal static Exception CreateRclException(int ret, string errorMessage)
+    {
       switch ((RCLReturnEnum)ret)
       {
         case RCLReturnEnum.RCL_RET_NODE_INVALID_NAME:
-          throw new InvalidNodeNameException(errorMessage);
+          return new InvalidNodeNameException(errorMessage);
         case RCLReturnEnum.RCL_RET_NODE_INVALID_NAMESPACE:
-          throw new InvalidNamespaceException(errorMessage);
+          return new InvalidNamespaceException(errorMessage);
         case RCLReturnEnum.RCL_RET_WAIT_SET_EMPTY:
-          throw new WaitSetEmptyException(errorMessage);
+          return new WaitSetEmptyException(errorMessage);
         default:
-          throw new RuntimeError(errorMessage, ret);
+          return new RuntimeError(errorMessage, ret);
       }
     }
 

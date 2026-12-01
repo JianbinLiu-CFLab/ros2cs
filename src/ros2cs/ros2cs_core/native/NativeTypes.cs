@@ -16,6 +16,7 @@
 // Modifications by Jianbin Liu:
 // - Added explicit sequential layout annotations for native interop structs.
 // - Fixed rcl_context_t instance id storage to stay 8 bytes on 32-bit runtimes.
+// - Exposed whether rcl_context_t still holds native state, for shutdown failure classification.
 
 using System;
 using System.Runtime.InteropServices;
@@ -59,6 +60,9 @@ namespace ROS2
     private IntPtr impl;
     // Native rcl stores this as fixed 8-byte instance id storage, not a pointer.
     private ulong instance_id_storage;
+
+    /// <summary>Whether rcl still holds context state. rcl_context_fini zeroes the context once cleanup ran.</summary>
+    internal bool HasImpl { get { return impl != IntPtr.Zero; } }
   }
 
   /// <summary>Documentation-only mirror of rcl_error_string_t. Current P/Invoke marshals copied strings as IntPtr.</summary>
