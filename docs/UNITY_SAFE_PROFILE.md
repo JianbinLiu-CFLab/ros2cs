@@ -75,8 +75,8 @@ outcome use the additive APIs below, which return `NativeReleaseResult`:
 | --- | --- | --- |
 | `Succeeded` | This call released the native resources without error. | Nothing more. |
 | `AlreadyReleased` | An earlier call released them without error. | Nothing more. |
-| `RetryableFailure` | No irreversible native step ran; ros2cs still owns the resources. | Call the same API again. |
-| `TerminalFailure` | An irreversible native step ran and reported an error. Resources are never released twice; native memory may have leaked. Later calls keep returning this result. | Report the error. Do not expect a retry to fix it. |
+| `RetryableFailure` | The failed step may be called again; ros2cs still owns what that step needs. It describes the failed step only: earlier steps of the same release may have run, and their errors stay in the final result. | Call the same API again. |
+| `TerminalFailure` | An irreversible native step ran and reported an error, or a step reported an error whose effect on lower layers cannot be proven reversible. ros2cs never releases those resources again; native resources may have leaked. Later calls keep returning this result. | Report the error. Do not expect a retry to fix it. |
 
 APIs:
 
@@ -94,9 +94,13 @@ and Rolling:
   node always leaves the `Ros2cs` node collection.
 - `rcl_wait_set_fini` releases the wait set even when it reports an error, so
   a wait set error during shutdown is terminal.
-- `rcl_shutdown` invalidates the context only after `rmw_shutdown` succeeds, so
-  a failure is `RetryableFailure`. A later `RCL_RET_ALREADY_SHUTDOWN` completes
-  that step.
+- `rcl_shutdown` keeps the context valid when `rmw_shutdown` fails, so the step
+  is `RetryableFailure` and a later `RCL_RET_ALREADY_SHUTDOWN` completes it. The
+  rmw layer may still have changed state: `rmw_zenoh_cpp` marks itself shut down
+  before a step that can fail, and a later call then returns OK. Only
+  `RCL_RET_INVALID_ARGUMENT` is a known check that runs before any state change.
+  Any other `rcl_shutdown` error stays in the shutdown result, so the completed
+  shutdown reports `TerminalFailure` even if a retry succeeds.
 - `rcl_context_fini` either rejects the context without touching it
   (`RetryableFailure`) or cleans it up and zeroes it even when a cleanup step
   fails (`TerminalFailure`). ros2cs tells them apart by whether the context
@@ -108,12 +112,21 @@ owned and leaves `Ok()` false. The next `Shutdown` or `TryShutdown` resumes at
 the failed step. A completed shutdown reports `TerminalFailure` if any step of
 any of its attempts was terminal.
 
+A `Shutdown()` or `TryShutdown()` call made from a callback inside a running
+shutdown on the same thread, for example from a logger callback, does nothing
+and reports `RetryableFailure`. The running call finishes the shutdown and
+owns its result.
+
 Re-initialization:
 
 - After `RetryableFailure`, `Init()` throws `InvalidOperationException`,
   because the previous context is still owned. Finish the shutdown first.
-- After `TerminalFailure` or success, `Init()` is allowed, because ros2cs no
-  longer owns native state. A successful `Init()` clears the recorded result.
+- After success, `Init()` is allowed.
+- After `TerminalFailure`, `Init()` is allowed because ros2cs no longer holds a
+  native handle it could release. This is a recovery path, not a guarantee:
+  lower layers may still hold resources. For example, `rcl_context_fini`
+  zeroes the context even when `rmw_context_fini` refuses to clean up.
+- A successful `Init()` clears the recorded result.
 
 Existing APIs keep their signatures and normal-path behavior:
 

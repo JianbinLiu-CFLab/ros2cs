@@ -32,15 +32,17 @@ namespace ROS2
     AlreadyReleased,
 
     /// <summary>
-    /// No irreversible native step ran. ros2cs still owns the native resources and the same
-    /// release call may be repeated.
+    /// The failed step may be called again: ros2cs still owns the resources it needs for that step
+    /// and the same release call resumes it. This describes the failed step only; earlier steps of
+    /// the same release may already have run, and their errors stay in the final result.
     /// </summary>
     RetryableFailure,
 
     /// <summary>
-    /// An irreversible native release step ran and reported an error. The resources must not be
-    /// released again and native memory may have leaked. Later release calls keep reporting this
-    /// result instead of <see cref="AlreadyReleased"/>.
+    /// An irreversible native step ran and reported an error, or a step reported an error whose
+    /// effect on lower layers cannot be proven reversible. ros2cs never releases those resources
+    /// again, and native resources may have leaked. Later release calls keep reporting this result
+    /// instead of <see cref="AlreadyReleased"/>.
     /// </summary>
     TerminalFailure
   }
@@ -58,7 +60,12 @@ namespace ROS2
   {
     None,
 
-    /// <summary>Report an error without calling native code, like an rcl precondition rejection.</summary>
+    /// <summary>Report RCL_RET_INVALID_ARGUMENT without calling native code, like an argument check
+    /// that rejects the call before any state changes.</summary>
+    RejectBeforeNativeCall,
+
+    /// <summary>Report RCL_RET_ERROR without calling native code. rcl state is unchanged, as when a
+    /// lower layer fails after changing its own state and a later call returns OK.</summary>
     FailBeforeNativeCall,
 
     /// <summary>Call native code, then report an error, like an rcl cleanup step that failed.</summary>
@@ -76,6 +83,10 @@ namespace ROS2
     {
       Func<NativeLifecycleCall, object, NativeLifecycleFault> hook = Hook;
       NativeLifecycleFault fault = hook == null ? NativeLifecycleFault.None : hook(call, owner);
+      if (fault == NativeLifecycleFault.RejectBeforeNativeCall)
+      {
+        return (int)RCLReturnEnum.RCL_RET_INVALID_ARGUMENT;
+      }
       if (fault == NativeLifecycleFault.FailBeforeNativeCall)
       {
         return (int)RCLReturnEnum.RCL_RET_ERROR;

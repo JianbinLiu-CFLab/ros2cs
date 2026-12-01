@@ -23,6 +23,7 @@
 // - Added opt-in node options without changing the default CreateNode overload.
 // - Added TryShutdown/TryRemoveNode release outcomes; a retryable shutdown failure keeps the context
 //   owned so the next Shutdown resumes it, and Init is rejected until then.
+// - Kept uncertain rcl_shutdown errors in the shutdown result and ignored same-thread reentry.
 
 using System;
 using System.Linq;
@@ -65,6 +66,9 @@ namespace ROS2
     // Guarded by mutex. A shutdown that could not release the context keeps it owned so a later
     // Shutdown resumes at the failed step and Init cannot overwrite a context that is still live.
     private static bool shutdownPending;
+    // Guarded by mutex. True while a shutdown attempt runs; lock is reentrant, so a call from a callback
+    // on the same thread (for example a logger callback) must not run or complete the outer attempt.
+    private static bool shutdownRunning;
     private static bool rclShutdownCompleted;
     // Terminal errors collected across the attempts of one shutdown, and the outcome of the last one.
     private static List<Exception> shutdownTerminalErrors;
@@ -144,8 +148,9 @@ namespace ROS2
     /// contexts can be added in a rather straightforward way throughout api.
     /// Throws InvalidOperationException while a previous shutdown reported
     /// <see cref="NativeReleaseResult.RetryableFailure"/>, because that context is still owned.
-    /// Init is allowed after <see cref="NativeReleaseResult.TerminalFailure"/>, because ros2cs no
-    /// longer owns native state then. </remarks>
+    /// Init is allowed after <see cref="NativeReleaseResult.TerminalFailure"/> because ros2cs no
+    /// longer holds a native handle it could release. That is a recovery path, not a guarantee:
+    /// lower layers may still hold resources from the failed shutdown. </remarks>
     public static void Init()
     {
       lock (mutex)
@@ -209,11 +214,15 @@ namespace ROS2
     /// <item><see cref="NativeReleaseResult.AlreadyReleased"/>: not initialized, or the last shutdown
     /// succeeded. Nothing was done.</item>
     /// <item><see cref="NativeReleaseResult.RetryableFailure"/>: rcl_shutdown failed, or
-    /// rcl_context_fini rejected the context before cleaning it up. The context is still owned,
-    /// Ok() is false and Init is rejected. Call TryShutdown or Shutdown again to resume.</item>
+    /// rcl_context_fini rejected the context before cleaning it up. The failed step may be called
+    /// again: the context is still owned, Ok() is false and Init is rejected. It does not mean that
+    /// nothing irreversible happened earlier in the shutdown. Call TryShutdown or Shutdown again to
+    /// resume. A call made from a callback inside a running shutdown on the same thread (for example
+    /// a logger callback) does nothing and also reports this result; the running call finishes.</item>
     /// <item><see cref="NativeReleaseResult.TerminalFailure"/>: node, wait set or context cleanup ran
-    /// and reported an error, in this or an earlier attempt of the same shutdown. No native resource
-    /// is released twice. The result is kept until the next successful Init, which is allowed.</item>
+    /// and reported an error, or rcl_shutdown reported an error other than INVALID_ARGUMENT, in this
+    /// or an earlier attempt of the same shutdown. No native resource is released twice. The result
+    /// is kept until the next successful Init.</item>
     /// </list>
     /// </remarks>
     /// <param name="error"> Errors behind a failure result, or null. </param>
@@ -229,6 +238,15 @@ namespace ROS2
     {
       lock (mutex)
       {
+        if (shutdownRunning)
+        {
+          // Only the thread that holds mutex can get here, from a callback inside the running attempt.
+          performed = false;
+          error = new AggregateException(
+            new InvalidOperationException("Ros2cs shutdown is already running on this thread."));
+          return NativeReleaseResult.RetryableFailure;
+        }
+
         if (!initialized && !shutdownPending)
         {
           performed = false;
@@ -239,17 +257,25 @@ namespace ROS2
         }
 
         performed = true;
-        if (initialized)
+        shutdownRunning = true;
+        try
         {
-          SuppressDestructorFinalizer();
-          initialized = false;
-          shutdownPending = true;
-          rclShutdownCompleted = false;
-          shutdownTerminalErrors = null;
-          Ros2csLogger.GetInstance().LogInfo("Ros2cs shutdown");
-        }
+          if (initialized)
+          {
+            SuppressDestructorFinalizer();
+            initialized = false;
+            shutdownPending = true;
+            rclShutdownCompleted = false;
+            shutdownTerminalErrors = null;
+            Ros2csLogger.GetInstance().LogInfo("Ros2cs shutdown");
+          }
 
-        return ContinueShutdown(out error);
+          return ContinueShutdown(out error);
+        }
+        finally
+        {
+          shutdownRunning = false;
+        }
       }
     }
 
@@ -301,15 +327,26 @@ namespace ROS2
       {
         int ret = NativeLifecycleFaultInjection.Invoke(
           NativeLifecycleCall.Shutdown, null, () => NativeRcl.rcl_shutdown(ref global_context));
-        // rcl_shutdown invalidates the context only after rmw_shutdown succeeds, so a failure
-        // releases nothing. ALREADY_SHUTDOWN means an earlier attempt completed this step.
+        // ALREADY_SHUTDOWN means an earlier attempt completed this step. On failure rcl keeps the
+        // context valid, so rcl_shutdown may be called again, but the rmw layer may already have
+        // changed state: rmw_zenoh_cpp marks itself shut down before a step that can fail, and a later
+        // call then returns OK. Only INVALID_ARGUMENT is a known check that runs before any state
+        // change; any other error stays in the shutdown result so a retry cannot turn it into success.
         if (ret == (int)RCLReturnEnum.RCL_RET_OK || ret == (int)RCLReturnEnum.RCL_RET_ALREADY_SHUTDOWN)
         {
           rclShutdownCompleted = true;
         }
         else
         {
-          AddException(ref attemptErrors, Utils.CreateRclException(ret, Utils.PopRclErrorString()));
+          Exception shutdownError = Utils.CreateRclException(ret, Utils.PopRclErrorString());
+          if (ret == (int)RCLReturnEnum.RCL_RET_INVALID_ARGUMENT)
+          {
+            AddException(ref attemptErrors, shutdownError);
+          }
+          else
+          {
+            AddTerminalShutdownError(ref attemptErrors, shutdownError);
+          }
           error = new AggregateException(attemptErrors);
           return NativeReleaseResult.RetryableFailure;
         }

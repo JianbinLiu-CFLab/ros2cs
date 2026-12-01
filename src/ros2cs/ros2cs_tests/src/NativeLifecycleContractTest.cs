@@ -20,9 +20,11 @@ namespace ROS2.Test
 {
     /// <summary>Native release contract for Node disposal, node removal and global shutdown.</summary>
     /// <remarks>
-    /// Faults are injected around the real native calls. FailBeforeNativeCall models an rcl
-    /// precondition rejection that changes no native state. FailAfterNativeCall models an rcl
-    /// cleanup that ran and then reported an error.
+    /// Faults are injected around the real native calls. RejectBeforeNativeCall models an argument
+    /// check that rejects the call before any state changes (RCL_RET_INVALID_ARGUMENT).
+    /// FailBeforeNativeCall leaves rcl state unchanged but reports RCL_RET_ERROR, as when a lower
+    /// layer fails after changing its own state and a later call returns OK (rmw_zenoh_cpp shutdown).
+    /// FailAfterNativeCall models a native cleanup that ran and then reported an error.
     /// </remarks>
     [TestFixture]
     public class NativeLifecycleContractTest
@@ -55,7 +57,8 @@ namespace ROS2.Test
 
                 NativeLifecycleFault decision = armed ? fault : NativeLifecycleFault.None;
                 armed = false;
-                if (decision != NativeLifecycleFault.FailBeforeNativeCall)
+                if (decision != NativeLifecycleFault.FailBeforeNativeCall
+                    && decision != NativeLifecycleFault.RejectBeforeNativeCall)
                 {
                     NativeCalls++;
                 }
@@ -182,10 +185,10 @@ namespace ROS2.Test
         {
             Node node = (Node)Ros2cs.CreateNode("contract_shutdown_retryable");
             FaultPlan plan = Install(new FaultPlan(
-                NativeLifecycleCall.Shutdown, NativeLifecycleFault.FailBeforeNativeCall));
+                NativeLifecycleCall.Shutdown, NativeLifecycleFault.RejectBeforeNativeCall));
 
             Assert.That(Ros2cs.TryShutdown(out Exception error), Is.EqualTo(NativeReleaseResult.RetryableFailure));
-            AssertHasRclError(error);
+            Assert.That(error, Is.InstanceOf<AggregateException>());
             Assert.That(Ros2cs.Ok(), Is.False);
             Assert.That(node.IsDisposed, Is.True, "nodes are released before rcl_shutdown");
             Assert.Throws<NotInitializedException>(() => Ros2cs.CreateNode("contract_shutdown_retryable_new"));
@@ -201,15 +204,35 @@ namespace ROS2.Test
         }
 
         [Test]
-        public void RclShutdownThatRanButReportedErrorResumesWithoutHarm()
+        public void RmwShutdownErrorStaysInResultWhenLaterCallSucceeds()
+        {
+            FaultPlan plan = Install(new FaultPlan(
+                NativeLifecycleCall.Shutdown, NativeLifecycleFault.FailBeforeNativeCall));
+
+            Assert.That(Ros2cs.TryShutdown(out Exception first), Is.EqualTo(NativeReleaseResult.RetryableFailure));
+            AssertHasRclError(first);
+            Assert.Throws<InvalidOperationException>(() => Ros2cs.Init(), "the context is still owned");
+
+            Assert.That(Ros2cs.TryShutdown(out Exception completed), Is.EqualTo(NativeReleaseResult.TerminalFailure),
+                "a later successful rcl_shutdown must not erase the earlier error");
+            AssertHasRclError(completed);
+            Assert.That(Ros2cs.TryShutdown(out _), Is.EqualTo(NativeReleaseResult.TerminalFailure));
+            Assert.That(plan.NativeCalls, Is.EqualTo(1));
+
+            Ros2cs.Init();
+            Assert.That(Ros2cs.Ok(), Is.True);
+        }
+
+        [Test]
+        public void RclShutdownThatRanButReportedErrorResumesAndKeepsTheError()
         {
             FaultPlan plan = Install(new FaultPlan(
                 NativeLifecycleCall.Shutdown, NativeLifecycleFault.FailAfterNativeCall));
 
             Assert.That(Ros2cs.TryShutdown(out _), Is.EqualTo(NativeReleaseResult.RetryableFailure));
             // The second rcl_shutdown returns RCL_RET_ALREADY_SHUTDOWN, which completes the step.
-            Assert.That(Ros2cs.TryShutdown(out Exception resumed), Is.EqualTo(NativeReleaseResult.Succeeded));
-            Assert.That(resumed, Is.Null);
+            Assert.That(Ros2cs.TryShutdown(out Exception resumed), Is.EqualTo(NativeReleaseResult.TerminalFailure));
+            AssertHasRclError(resumed);
             Assert.That(plan.NativeCalls, Is.EqualTo(2));
 
             Ros2cs.Init();
@@ -217,13 +240,51 @@ namespace ROS2.Test
         }
 
         [Test]
+        public void ShutdownReenteredFromLoggerCallbackCannotOverwriteTerminalFailure()
+        {
+            FaultPlan plan = Install(new FaultPlan(
+                NativeLifecycleCall.ContextFini, NativeLifecycleFault.FailAfterNativeCall));
+            LogLevel previousLevel = Ros2csLogger.LogLevel;
+            NativeReleaseResult? innerResult = null;
+            Exception innerError = null;
+            NativeReleaseResult outerResult;
+            Exception outerError;
+            try
+            {
+                Ros2csLogger.LogLevel = LogLevel.INFO;
+                Ros2csLogger.SetCallback(LogLevel.INFO, message =>
+                {
+                    if (innerResult == null && ((string)message).Contains("Ros2cs shutdown"))
+                    {
+                        innerResult = Ros2cs.TryShutdown(out innerError);
+                    }
+                });
+
+                outerResult = Ros2cs.TryShutdown(out outerError);
+            }
+            finally
+            {
+                Ros2csLogger.SetCallback(LogLevel.INFO, null);
+                Ros2csLogger.LogLevel = previousLevel;
+            }
+
+            Assert.That(innerResult, Is.EqualTo(NativeReleaseResult.RetryableFailure),
+                "a reentrant call must not run the shutdown");
+            Assert.That(((AggregateException)innerError).InnerExceptions.OfType<InvalidOperationException>(), Is.Not.Empty);
+            Assert.That(outerResult, Is.EqualTo(NativeReleaseResult.TerminalFailure));
+            AssertHasRclError(outerError);
+            Assert.That(Ros2cs.TryShutdown(out _), Is.EqualTo(NativeReleaseResult.TerminalFailure));
+            Assert.That(plan.NativeCalls, Is.EqualTo(1));
+        }
+
+        [Test]
         public void ContextFiniRejectionIsRetryable()
         {
             FaultPlan plan = Install(new FaultPlan(
-                NativeLifecycleCall.ContextFini, NativeLifecycleFault.FailBeforeNativeCall));
+                NativeLifecycleCall.ContextFini, NativeLifecycleFault.RejectBeforeNativeCall));
 
             Assert.That(Ros2cs.TryShutdown(out Exception error), Is.EqualTo(NativeReleaseResult.RetryableFailure));
-            AssertHasRclError(error);
+            Assert.That(error, Is.InstanceOf<AggregateException>());
             Assert.Throws<InvalidOperationException>(() => Ros2cs.Init());
 
             Assert.That(Ros2cs.TryShutdown(out _), Is.EqualTo(NativeReleaseResult.Succeeded));
@@ -257,7 +318,7 @@ namespace ROS2.Test
         [Test]
         public void ShutdownThrowsOnRetryableFailureThenCompletes()
         {
-            Install(new FaultPlan(NativeLifecycleCall.Shutdown, NativeLifecycleFault.FailBeforeNativeCall));
+            Install(new FaultPlan(NativeLifecycleCall.Shutdown, NativeLifecycleFault.RejectBeforeNativeCall));
 
             Assert.Throws<AggregateException>(() => Ros2cs.Shutdown());
             Assert.DoesNotThrow(() => Ros2cs.Shutdown());
@@ -292,7 +353,7 @@ namespace ROS2.Test
             Install(new FaultPlan(
                 NativeLifecycleCall.NodeFini, NativeLifecycleFault.FailAfterNativeCall, node));
             FaultPlan shutdownPlan = new FaultPlan(
-                NativeLifecycleCall.Shutdown, NativeLifecycleFault.FailBeforeNativeCall);
+                NativeLifecycleCall.Shutdown, NativeLifecycleFault.RejectBeforeNativeCall);
             Func<NativeLifecycleCall, object, NativeLifecycleFault> nodeHook = NativeLifecycleFaultInjection.Hook;
             NativeLifecycleFaultInjection.Hook = (call, owner) =>
                 call == NativeLifecycleCall.Shutdown ? shutdownPlan.Decide(call, owner) : nodeHook(call, owner);
