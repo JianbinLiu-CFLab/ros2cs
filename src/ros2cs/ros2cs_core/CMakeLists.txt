@@ -162,6 +162,7 @@ set(CS_SOURCES
   Clock.cs
   Client.cs
   Service.cs
+  NativeReleaseResult.cs
   Node.cs
   NodeOptions.cs
   Publisher.cs

@@ -22,6 +22,7 @@
 // - Made node disposal state volatile for child entity shutdown visibility.
 // - Propagates native node option finalization failures during explicit disposal.
 // - Added opt-in node options while keeping default creation behavior unchanged.
+// - Reports native release outcomes through TryDispose; a failed release is terminal and never repeated.
 
 using System;
 using System.Diagnostics;
@@ -58,8 +59,15 @@ namespace ROS2
     private static readonly TimeSpan GraphPollInterval = TimeSpan.FromMilliseconds(100);
     // Child entities read this outside node.mutex while holding their own mutex. Volatile preserves
     // visibility after rcl_node_fini without reversing the node -> child disposal lock order.
+    // It means the node no longer owns native resources, not that native cleanup succeeded.
     private volatile bool disposed = false;
+    // Outcome recorded by the call that ran native cleanup; guarded by mutex and read after disposed is set.
+    private NativeReleaseResult releaseResult;
+    private AggregateException releaseError;
 
+    /// <summary> Whether this node no longer owns native resources. </summary>
+    /// <remarks> True after a successful release and after a terminal release failure.
+    /// Use <see cref="TryDispose"/> to tell them apart. </remarks>
     public bool IsDisposed { get { return disposed; } }
 
     /// <summary> Node constructor </summary>
@@ -125,68 +133,104 @@ namespace ROS2
     /// <summary> Finalizer supporting IDisposable model </summary>
     ~Node()
     {
-      Dispose(false, false);
+      Release(false, false, out _, out _);
     }
 
     /// <summary> Release managed and native resources. IDisposable implementation </summary>
+    /// <remarks> Throws an AggregateException only from the call that ran native cleanup and hit an
+    /// error. Later calls do not throw; use <see cref="TryDispose"/> to read the recorded outcome. </remarks>
     public void Dispose()
     {
-      Dispose(true, true);
-      GC.SuppressFinalize(this);
+      ReleaseExplicitly(true, out AggregateException error, out bool performed);
+      if (performed && error != null)
+      {
+        throw error;
+      }
     }
 
-    /// <summary>Release this node during coordinated shutdown without logging under the wait-set gate.</summary>
-    internal void DisposeFromShutdown()
+    /// <summary> Release managed and native resources and report the native outcome instead of throwing. </summary>
+    /// <remarks>
+    /// rcl_node_fini has no reversible failure: it can destroy the rmw node and then return an error
+    /// without clearing its handle, so a second call could release resources twice. Any native error,
+    /// including a child entity cleanup error, is therefore reported as
+    /// <see cref="NativeReleaseResult.TerminalFailure"/> and native cleanup is never repeated.
+    /// This method does not return <see cref="NativeReleaseResult.RetryableFailure"/>.
+    /// </remarks>
+    /// <param name="error"> Errors from the native cleanup that produced the result, or null. </param>
+    public NativeReleaseResult TryDispose(out Exception error)
     {
-      Dispose(true, false);
-      GC.SuppressFinalize(this);
+      NativeReleaseResult result = ReleaseExplicitly(true, out AggregateException releaseException, out _);
+      error = releaseException;
+      return result;
     }
 
-    /// <summary>Shared node disposal path used by explicit disposal and the finalizer.</summary>
-    private void Dispose(bool disposing, bool log)
+    /// <summary>Explicit release used by Dispose, TryDispose, RemoveNode and Shutdown.</summary>
+    /// <param name="performed">True only for the call that ran native cleanup.</param>
+    internal NativeReleaseResult ReleaseExplicitly(bool log, out AggregateException error, out bool performed)
     {
+      NativeReleaseResult result = Release(true, log, out error, out performed);
+      GC.SuppressFinalize(this);
+      return result;
+    }
+
+    /// <summary>Shared node release path used by explicit disposal and the finalizer.</summary>
+    private NativeReleaseResult Release(bool disposing, bool log, out AggregateException error, out bool performed)
+    {
+      error = null;
+      performed = false;
       if (!Ros2cs.TryEnterWaitSetMutex(disposing))
       {
         if (!disposing)
         {
           GC.ReRegisterForFinalize(this);
         }
-        return;
+        return NativeReleaseResult.RetryableFailure;
       }
 
       List<Exception> exceptions = null;
+      bool failed = false;
       try
       {
         lock (mutex)
         {
           if (disposed)
           {
-            return;
+            error = releaseError;
+            return releaseResult == NativeReleaseResult.TerminalFailure
+              ? NativeReleaseResult.TerminalFailure
+              : NativeReleaseResult.AlreadyReleased;
           }
 
+          performed = true;
           // Even finalizer cleanup must fini children before rcl_node_fini; rcl does not cascade this.
-          DisposeChildren(subscriptions, disposing, ref exceptions);
+          failed |= DisposeChildren(subscriptions, disposing, ref exceptions);
           subscriptions.Clear();
 
-          DisposeChildren(publishers, disposing, ref exceptions);
+          failed |= DisposeChildren(publishers, disposing, ref exceptions);
           publishers.Clear();
 
-          DisposeChildren(clients, disposing, ref exceptions);
+          failed |= DisposeChildren(clients, disposing, ref exceptions);
           clients.Clear();
 
-          DisposeChildren(services, disposing, ref exceptions);
+          failed |= DisposeChildren(services, disposing, ref exceptions);
           services.Clear();
 
           try
           {
-            int ret = NativeRcl.rcl_node_fini(ref nodeHandle);
-            if (disposing)
+            int ret = NativeLifecycleFaultInjection.Invoke(
+              NativeLifecycleCall.NodeFini, this, () => NativeRcl.rcl_node_fini(ref nodeHandle));
+            if (ret != (int)RCLReturnEnum.RCL_RET_OK)
             {
-              Utils.CheckReturnEnum(ret);
+              failed = true;
+              if (disposing)
+              {
+                Utils.CheckReturnEnum(ret);
+              }
             }
           }
           catch (Exception e)
           {
+            failed = true;
             if (disposing)
             {
               AddException(ref exceptions, e);
@@ -198,11 +242,20 @@ namespace ROS2
             {
               if (defaultNodeOptions != IntPtr.Zero)
               {
-                Utils.CheckReturnEnum(NativeRclInterface.rclcs_node_dispose_options(defaultNodeOptions));
+                int ret = NativeRclInterface.rclcs_node_dispose_options(defaultNodeOptions);
+                if (ret != (int)RCLReturnEnum.RCL_RET_OK)
+                {
+                  failed = true;
+                  if (disposing)
+                  {
+                    Utils.CheckReturnEnum(ret);
+                  }
+                }
               }
             }
             catch (Exception e)
             {
+              failed = true;
               if (disposing)
               {
                 AddException(ref exceptions, e);
@@ -210,7 +263,11 @@ namespace ROS2
             }
             finally
             {
+              // Both native calls release their resources even when they report an error, so the
+              // node never owns native resources after this point and cleanup is never repeated.
               defaultNodeOptions = IntPtr.Zero;
+              releaseResult = failed ? NativeReleaseResult.TerminalFailure : NativeReleaseResult.Succeeded;
+              releaseError = exceptions == null ? null : new AggregateException(exceptions);
               disposed = true;
             }
           }
@@ -221,17 +278,12 @@ namespace ROS2
         Ros2cs.ExitWaitSetMutex();
       }
 
-      if (disposing)
+      if (disposing && log)
       {
-        if (log)
-        {
-          logger.LogInfo("Node " + name + " destroyed");
-        }
-        if (exceptions != null && exceptions.Count > 0)
-        {
-          throw new AggregateException(exceptions);
-        }
+        logger.LogInfo("Node " + name + " destroyed");
       }
+      error = releaseError;
+      return releaseResult;
     }
 
     /// <summary>Copy live waitable entities into snapshot arrays while holding the node lock.</summary>
@@ -276,10 +328,11 @@ namespace ROS2
       }
     }
 
-    /// <summary>Dispose child entities and aggregate explicit-dispose failures.</summary>
-    private static void DisposeChildren<T>(IEnumerable<T> children, bool disposing, ref List<Exception> exceptions)
+    /// <summary>Dispose child entities, aggregate explicit-dispose failures and report whether any failed.</summary>
+    private static bool DisposeChildren<T>(IEnumerable<T> children, bool disposing, ref List<Exception> exceptions)
       where T : IDisposable
     {
+      bool failed = false;
       foreach (T child in children.ToList())
       {
         try
@@ -295,12 +348,14 @@ namespace ROS2
         }
         catch (Exception e)
         {
+          failed = true;
           if (disposing)
           {
             AddException(ref exceptions, e);
           }
         }
       }
+      return failed;
     }
 
     /// <summary>Lazy-create the exception collection used during coordinated shutdown.</summary>

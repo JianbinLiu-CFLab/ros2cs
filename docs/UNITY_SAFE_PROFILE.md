@@ -65,6 +65,79 @@ INode node = Ros2cs.CreateNode(
 This is a ROS-visible tradeoff and should not be used as an implicit default for
 R2FU or generated-message workflows.
 
+## Native Release Contract
+
+`Node.IsDisposed` means the managed node no longer owns native resources. It
+does not mean native cleanup succeeded. Callers that must know the native
+outcome use the additive APIs below, which return `NativeReleaseResult`:
+
+| Result | Meaning | What the caller may do |
+| --- | --- | --- |
+| `Succeeded` | This call released the native resources without error. | Nothing more. |
+| `AlreadyReleased` | An earlier call released them without error. | Nothing more. |
+| `RetryableFailure` | The failed step may be called again; ros2cs still owns what that step needs. It describes the failed step only: earlier steps of the same release may have run, and their errors stay in the final result. | Call the same API again. |
+| `TerminalFailure` | An irreversible native step ran and reported an error, or a step reported an error whose effect on lower layers cannot be proven reversible. ros2cs never releases those resources again; native resources may have leaked. Later calls keep returning this result. | Report the error. Do not expect a retry to fix it. |
+
+APIs:
+
+- `NativeReleaseResult Node.TryDispose(out Exception error)`
+- `NativeReleaseResult Ros2cs.TryRemoveNode(INode node, out Exception error)`
+- `NativeReleaseResult Ros2cs.TryShutdown(out Exception error)`
+
+The classification follows rcl behavior, which is the same on Humble, Jazzy
+and Rolling:
+
+- `rcl_node_fini` can destroy the rmw node and then return an error without
+  clearing its handle, so calling it again could release resources twice. Any
+  node release error, including a child entity cleanup error, is therefore
+  `TerminalFailure`. Node release never returns `RetryableFailure`, and the
+  node always leaves the `Ros2cs` node collection.
+- `rcl_wait_set_fini` releases the wait set even when it reports an error, so
+  a wait set error during shutdown is terminal.
+- `rcl_shutdown` keeps the context valid when `rmw_shutdown` fails, so the step
+  is `RetryableFailure` and a later `RCL_RET_ALREADY_SHUTDOWN` completes it. The
+  rmw layer may still have changed state: `rmw_zenoh_cpp` marks itself shut down
+  before a step that can fail, and a later call then returns OK. Only
+  `RCL_RET_INVALID_ARGUMENT` is a known check that runs before any state change.
+  Any other `rcl_shutdown` error stays in the shutdown result, so the completed
+  shutdown reports `TerminalFailure` even if a retry succeeds.
+- `rcl_context_fini` either rejects the context without touching it
+  (`RetryableFailure`) or cleans it up and zeroes it even when a cleanup step
+  fails (`TerminalFailure`). ros2cs tells them apart by whether the context
+  still holds native state, and never finalizes a zeroed context again.
+
+Shutdown runs nodes, wait set, `rcl_shutdown` and `rcl_context_fini` in that
+order. A retryable failure stops before the later steps, keeps the context
+owned and leaves `Ok()` false. The next `Shutdown` or `TryShutdown` resumes at
+the failed step. A completed shutdown reports `TerminalFailure` if any step of
+any of its attempts was terminal.
+
+A `Shutdown()` or `TryShutdown()` call made from a callback inside a running
+shutdown on the same thread, for example from a logger callback, does nothing
+and reports `RetryableFailure`. The running call finishes the shutdown and
+owns its result.
+
+Re-initialization:
+
+- After `RetryableFailure`, `Init()` throws `InvalidOperationException`,
+  because the previous context is still owned. Finish the shutdown first.
+- After success, `Init()` is allowed.
+- After `TerminalFailure`, `Init()` is allowed because ros2cs no longer holds a
+  native handle it could release. This is a recovery path, not a guarantee:
+  lower layers may still hold resources. For example, `rcl_context_fini`
+  zeroes the context even when `rmw_context_fini` refuses to clean up.
+- A successful `Init()` clears the recorded result.
+
+Existing APIs keep their signatures and normal-path behavior:
+
+- `Node.Dispose()`, `Ros2cs.RemoveNode()` and `Ros2cs.Shutdown()` throw an
+  `AggregateException` only from the call that ran native cleanup and hit an
+  error. Later calls do not throw. Use the `Try` APIs to read the outcome.
+- `Ros2cs.Shutdown()` after a retryable failure resumes the shutdown instead of
+  returning silently.
+- `Ros2cs.RemoveNode()` keeps its `bool` return value. It is not a native
+  release outcome.
+
 ## Not A Replacement Track
 
 The Unity-safe profile does not replace ros2cs generated message support. It is

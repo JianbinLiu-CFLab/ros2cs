@@ -21,6 +21,9 @@
 // - Clarified context and wait-set lifecycle invariants.
 // - Pruned directly disposed nodes before enforcing name uniqueness.
 // - Added opt-in node options without changing the default CreateNode overload.
+// - Added TryShutdown/TryRemoveNode release outcomes; a retryable shutdown failure keeps the context
+//   owned so the next Shutdown resumes it, and Init is rejected until then.
+// - Kept uncertain rcl_shutdown errors in the shutdown result and ignored same-thread reentry.
 
 using System;
 using System.Linq;
@@ -57,9 +60,20 @@ namespace ROS2
     [ThreadStatic]
     private static IServiceBase[] spinServiceSnapshot;
     private static volatile bool initialized = false;  // for most part equivalent to rcl::ok()
-    // true before first Init() so FiniContext() is a no-op in the pre-init state.
-    // After Init(), it prevents rcl_context_fini from running twice across shutdown/finalization.
+    // true before first Init() so shutdown never finalizes a context in the pre-init state.
+    // After Init(), it prevents rcl_context_fini from running twice across shutdown attempts.
     private static volatile bool contextFinalized = true;
+    // Guarded by mutex. A shutdown that could not release the context keeps it owned so a later
+    // Shutdown resumes at the failed step and Init cannot overwrite a context that is still live.
+    private static bool shutdownPending;
+    // Guarded by mutex. True while a shutdown attempt runs; lock is reentrant, so a call from a callback
+    // on the same thread (for example a logger callback) must not run or complete the outer attempt.
+    private static bool shutdownRunning;
+    private static bool rclShutdownCompleted;
+    // Terminal errors collected across the attempts of one shutdown, and the outcome of the last one.
+    private static List<Exception> shutdownTerminalErrors;
+    private static NativeReleaseResult lastShutdownResult = NativeReleaseResult.AlreadyReleased;
+    private static AggregateException lastShutdownError;
     private static rcl_context_t global_context;  // a simplification, we only use global default context
     private static rcl_allocator_t default_allocator;
     private static List<INode> nodes = new List<INode>(); // kept to shutdown everything in order
@@ -131,7 +145,12 @@ namespace ROS2
 
     /// <summary> Globally initialize ros2 (rcl) </summary>
     /// <remarks> Note that only a single context is used. If needed, support for multiple
-    /// contexts can be added in a rather straightforward way throughout api. </remarks>
+    /// contexts can be added in a rather straightforward way throughout api.
+    /// Throws InvalidOperationException while a previous shutdown reported
+    /// <see cref="NativeReleaseResult.RetryableFailure"/>, because that context is still owned.
+    /// Init is allowed after <see cref="NativeReleaseResult.TerminalFailure"/> because ros2cs no
+    /// longer holds a native handle it could release. That is a recovery path, not a guarantee:
+    /// lower layers may still hold resources from the failed shutdown. </remarks>
     public static void Init()
     {
       lock (mutex)
@@ -139,6 +158,11 @@ namespace ROS2
         if (initialized)
         {
           return;
+        }
+        if (shutdownPending)
+        {
+          throw new InvalidOperationException(
+            "Ros2cs cannot initialize while a previous shutdown still owns the native context; call Shutdown again first.");
         }
 
         lock (contextMutex)
@@ -152,6 +176,8 @@ namespace ROS2
           initialized = true;
           contextFinalized = false;
         }
+        lastShutdownResult = NativeReleaseResult.AlreadyReleased;
+        lastShutdownError = null;
         if (destructorFinalizerSuppressed)
         {
           GC.ReRegisterForFinalize(destructor);
@@ -167,81 +193,208 @@ namespace ROS2
     }
 
     /// <summary> Globally shutdown ros2 (rcl) </summary>
-    /// <remarks> Can be called multiple times with no effects after the first one.
-    /// Shutdowns ros2 and disposes all the nodes. Ok() function will return false after Shutdown is called.
-    /// </remarks>
+    /// <remarks> Disposes all nodes, the wait set and the rcl context. Ok() returns false once
+    /// Shutdown starts. Throws an AggregateException only from a call that ran native cleanup and hit
+    /// an error. After <see cref="NativeReleaseResult.RetryableFailure"/> the next call resumes the
+    /// failed step; after a completed shutdown further calls do nothing.
+    /// Use <see cref="TryShutdown"/> to read the native outcome. </remarks>
     public static void Shutdown()
     {
-      List<Exception> exceptions = null;
+      ShutdownCore(out AggregateException error, out bool performed);
+      if (performed && error != null)
+      {
+        throw error;
+      }
+    }
+
+    /// <summary> Globally shutdown ros2 (rcl) and report the native outcome instead of throwing. </summary>
+    /// <remarks>
+    /// <list type="bullet">
+    /// <item><see cref="NativeReleaseResult.Succeeded"/>: this call completed shutdown without error.</item>
+    /// <item><see cref="NativeReleaseResult.AlreadyReleased"/>: not initialized, or the last shutdown
+    /// succeeded. Nothing was done.</item>
+    /// <item><see cref="NativeReleaseResult.RetryableFailure"/>: rcl_shutdown failed, or
+    /// rcl_context_fini rejected the context before cleaning it up. The failed step may be called
+    /// again: the context is still owned, Ok() is false and Init is rejected. It does not mean that
+    /// nothing irreversible happened earlier in the shutdown. Call TryShutdown or Shutdown again to
+    /// resume. A call made from a callback inside a running shutdown on the same thread (for example
+    /// a logger callback) does nothing and also reports this result; the running call finishes.</item>
+    /// <item><see cref="NativeReleaseResult.TerminalFailure"/>: node, wait set or context cleanup ran
+    /// and reported an error, or rcl_shutdown reported an error other than INVALID_ARGUMENT, in this
+    /// or an earlier attempt of the same shutdown. No native resource is released twice. The result
+    /// is kept until the next successful Init.</item>
+    /// </list>
+    /// </remarks>
+    /// <param name="error"> Errors behind a failure result, or null. </param>
+    public static NativeReleaseResult TryShutdown(out Exception error)
+    {
+      NativeReleaseResult result = ShutdownCore(out AggregateException shutdownError, out _);
+      error = shutdownError;
+      return result;
+    }
+
+    /// <summary>Start or resume shutdown; performed is true when this call ran native cleanup.</summary>
+    private static NativeReleaseResult ShutdownCore(out AggregateException error, out bool performed)
+    {
       lock (mutex)
       {
-        if (!initialized)
+        if (shutdownRunning)
         {
-          return;
+          // Only the thread that holds mutex can get here, from a callback inside the running attempt.
+          performed = false;
+          error = new AggregateException(
+            new InvalidOperationException("Ros2cs shutdown is already running on this thread."));
+          return NativeReleaseResult.RetryableFailure;
         }
-        SuppressDestructorFinalizer();
-        initialized = false;
 
-        Ros2csLogger.GetInstance().LogInfo("Ros2cs shutdown");
-
-        // Wait for any in-flight rcl_wait before finalizing entity handles stored in the wait set.
-        lock (waitSetMutex)
+        if (!initialized && !shutdownPending)
         {
-          // Dispose nodes before rcl_shutdown so child handles can finalize against a valid context.
-          foreach (var node in nodes)
-          {
-            try
-            {
-              ((Node)node).DisposeFromShutdown();
-            }
-            catch (Exception e)
-            {
-              AddException(ref exceptions, e);
-            }
-          }
-          nodes.Clear();
+          performed = false;
+          error = lastShutdownError;
+          return lastShutdownResult == NativeReleaseResult.TerminalFailure
+            ? NativeReleaseResult.TerminalFailure
+            : NativeReleaseResult.AlreadyReleased;
+        }
 
+        performed = true;
+        shutdownRunning = true;
+        try
+        {
+          if (initialized)
+          {
+            SuppressDestructorFinalizer();
+            initialized = false;
+            shutdownPending = true;
+            rclShutdownCompleted = false;
+            shutdownTerminalErrors = null;
+            Ros2csLogger.GetInstance().LogInfo("Ros2cs shutdown");
+          }
+
+          return ContinueShutdown(out error);
+        }
+        finally
+        {
+          shutdownRunning = false;
+        }
+      }
+    }
+
+    /// <summary>Run the remaining shutdown steps in order. A retryable failure stops before later
+    /// steps, because each step requires the previous one to have completed.</summary>
+    private static NativeReleaseResult ContinueShutdown(out AggregateException error)
+    {
+      List<Exception> attemptErrors = null;
+
+      // Wait for any in-flight rcl_wait before finalizing entity handles stored in the wait set.
+      lock (waitSetMutex)
+      {
+        // Dispose nodes before rcl_shutdown so child handles can finalize against a valid context.
+        // Explicit node release never reports a retryable failure, so every node leaves the list.
+        foreach (INode node in nodes.ToArray())
+        {
+          NativeReleaseResult nodeResult =
+            ((Node)node).ReleaseExplicitly(false, out AggregateException nodeError, out bool nodePerformed);
+          nodes.Remove(node);
+          if (nodePerformed && nodeResult == NativeReleaseResult.TerminalFailure)
+          {
+            AddTerminalShutdownError(ref attemptErrors, nodeError);
+          }
+        }
+
+        if (WaitSet != null)
+        {
           try
           {
-            if (WaitSet != null)
-            {
-              WaitSet.Dispose();
-              WaitSet = null;
-            }
+            WaitSet.Dispose();
           }
           catch (Exception e)
           {
-            AddException(ref exceptions, e);
+            // rcl_wait_set_fini releases the wait set even when it reports an error.
+            AddTerminalShutdownError(ref attemptErrors, e);
+          }
+          finally
+          {
+            WaitSet = null;
+          }
+        }
+      }
+
+      useDirectSpinFallback = false;
+      directSpinFallbackReason = null;
+      directSpinFallbackLogged = 0;
+
+      if (!rclShutdownCompleted)
+      {
+        int ret = NativeLifecycleFaultInjection.Invoke(
+          NativeLifecycleCall.Shutdown, null, () => NativeRcl.rcl_shutdown(ref global_context));
+        // ALREADY_SHUTDOWN means an earlier attempt completed this step. On failure rcl keeps the
+        // context valid, so rcl_shutdown may be called again, but the rmw layer may already have
+        // changed state: rmw_zenoh_cpp marks itself shut down before a step that can fail, and a later
+        // call then returns OK. Only INVALID_ARGUMENT is a known check that runs before any state
+        // change; any other error stays in the shutdown result so a retry cannot turn it into success.
+        if (ret == (int)RCLReturnEnum.RCL_RET_OK || ret == (int)RCLReturnEnum.RCL_RET_ALREADY_SHUTDOWN)
+        {
+          rclShutdownCompleted = true;
+        }
+        else
+        {
+          Exception shutdownError = Utils.CreateRclException(ret, Utils.PopRclErrorString());
+          if (ret == (int)RCLReturnEnum.RCL_RET_INVALID_ARGUMENT)
+          {
+            AddException(ref attemptErrors, shutdownError);
+          }
+          else
+          {
+            AddTerminalShutdownError(ref attemptErrors, shutdownError);
+          }
+          error = new AggregateException(attemptErrors);
+          return NativeReleaseResult.RetryableFailure;
+        }
+      }
+
+      if (!contextFinalized)
+      {
+        int ret;
+        lock (contextMutex)
+        {
+          ret = NativeLifecycleFaultInjection.Invoke(
+            NativeLifecycleCall.ContextFini, null, () => NativeRcl.rcl_context_fini(ref global_context));
+          // rcl_context_fini either rejects the context without touching it, or cleans it up and
+          // zeroes it even when a cleanup step fails. A zeroed context must never be finalized again.
+          if (ret == (int)RCLReturnEnum.RCL_RET_OK || !global_context.HasImpl)
+          {
+            contextFinalized = true;
           }
         }
 
-        useDirectSpinFallback = false;
-        directSpinFallbackReason = null;
-        directSpinFallbackLogged = 0;
-
-        try
+        if (ret != (int)RCLReturnEnum.RCL_RET_OK)
         {
-          Utils.CheckReturnEnum(NativeRcl.rcl_shutdown(ref global_context));
-        }
-        catch (Exception e)
-        {
-          AddException(ref exceptions, e);
-        }
-
-        try
-        {
-          FiniContext(true);
-        }
-        catch (Exception e)
-        {
-          AddException(ref exceptions, e);
+          Exception contextError = Utils.CreateRclException(ret, Utils.PopRclErrorString());
+          if (!contextFinalized)
+          {
+            AddException(ref attemptErrors, contextError);
+            error = new AggregateException(attemptErrors);
+            return NativeReleaseResult.RetryableFailure;
+          }
+          AddTerminalShutdownError(ref attemptErrors, contextError);
         }
       }
 
-      if (exceptions != null && exceptions.Count > 0)
-      {
-        throw new AggregateException(exceptions);
-      }
+      shutdownPending = false;
+      lastShutdownResult = shutdownTerminalErrors == null
+        ? NativeReleaseResult.Succeeded
+        : NativeReleaseResult.TerminalFailure;
+      lastShutdownError = shutdownTerminalErrors == null ? null : new AggregateException(shutdownTerminalErrors);
+      shutdownTerminalErrors = null;
+      error = lastShutdownError;
+      return lastShutdownResult;
+    }
+
+    /// <summary>Record an error from an irreversible shutdown step for this attempt and the final result.</summary>
+    private static void AddTerminalShutdownError(ref List<Exception> attemptErrors, Exception error)
+    {
+      AddException(ref attemptErrors, error);
+      AddException(ref shutdownTerminalErrors, error);
     }
 
     /// <summary> Whether ros2 C# is initialized </summary>
@@ -342,7 +495,8 @@ namespace ROS2
     /// <param name="node"> a node to remove as returned by previous CreateNode call </param>
     /// <returns> Whether the node was in the internal collection, which should always be true
     /// unless this is called more than once for a node (which is ok). Return value can be
-    /// safely ignored <returns>
+    /// safely ignored. It is not a native release outcome; use <see cref="TryRemoveNode"/>
+    /// for that. Native cleanup errors are thrown only by the call that ran the cleanup. <returns>
     public static bool RemoveNode(INode node)
     {
       lock (mutex)
@@ -351,15 +505,60 @@ namespace ROS2
         {
           return false; // removal is handled with shutdown already
         }
-        try
+
+        Node rosNode = node as Node;
+        if (rosNode == null)
         {
-          node.Dispose();
+          try
+          {
+            node.Dispose();
+          }
+          finally
+          {
+            nodes.Remove(node);
+          }
+          return true;
         }
-        finally
+
+        // Node release is never retried, so the node leaves the collection whatever the outcome.
+        rosNode.ReleaseExplicitly(true, out AggregateException error, out bool performed);
+        nodes.Remove(node);
+        if (performed && error != null)
+        {
+          throw error;
+        }
+        return true;
+      }
+    }
+
+    /// <summary> Remove and dispose a node created by CreateNode, reporting the native outcome. </summary>
+    /// <remarks> Works in every runtime state. A node already released by Shutdown or Dispose
+    /// reports the outcome recorded then: <see cref="NativeReleaseResult.AlreadyReleased"/> after
+    /// success, or <see cref="NativeReleaseResult.TerminalFailure"/> again after a failed release.
+    /// See <see cref="Node.TryDispose"/> for the node release contract. </remarks>
+    /// <param name="node"> a node returned by CreateNode </param>
+    /// <param name="error"> Errors from the native cleanup that produced the result, or null. </param>
+    public static NativeReleaseResult TryRemoveNode(INode node, out Exception error)
+    {
+      if (node == null)
+      {
+        throw new ArgumentNullException(nameof(node));
+      }
+      Node rosNode = node as Node;
+      if (rosNode == null)
+      {
+        throw new ArgumentException("Only nodes created by Ros2cs.CreateNode can be removed.", nameof(node));
+      }
+
+      lock (mutex)
+      {
+        NativeReleaseResult result = rosNode.ReleaseExplicitly(true, out AggregateException releaseError, out _);
+        if (result != NativeReleaseResult.RetryableFailure)
         {
           nodes.Remove(node);
         }
-        return true;
+        error = releaseError;
+        return result;
       }
     }
 
@@ -757,25 +956,6 @@ namespace ROS2
       if (snapshot != null && count > 0)
       {
         Array.Clear(snapshot, 0, count);
-      }
-    }
-
-    /// <summary>Finalize the global rcl context exactly once.</summary>
-    private static void FiniContext(bool throwing)
-    {
-      lock (contextMutex)
-      {
-        if (contextFinalized)
-        {
-          return;
-        }
-
-        int ret = NativeRcl.rcl_context_fini(ref global_context);
-        contextFinalized = true;
-        if (throwing)
-        {
-          Utils.CheckReturnEnum(ret);
-        }
       }
     }
 
