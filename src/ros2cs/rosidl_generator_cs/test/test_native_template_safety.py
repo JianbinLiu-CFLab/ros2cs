@@ -184,10 +184,21 @@ class NativeTemplateSafetyTest(unittest.TestCase):
         for template_name in ("msg.cs.em", "srv.cs.em"):
             with self.subTest(template=template_name):
                 template = read_template(template_name)
-                self.assertIn("Marshal.PtrToStringAnsi(pStr) ?? \"\"", template)
+                self.assertIn("if (pointer == IntPtr.Zero)\n    {\n      return \"\";", template)
+                self.assertIn("= ReadUtf8String(pStr);", template)
                 self.assertIn("Marshal.PtrToStringUni(pStr) ?? \"\"", template)
-                self.assertIn("Marshal.PtrToStringAnsi(native_read_field_@(member.name)(i, handle)) ?? \"\"", template)
+                self.assertIn("= ReadUtf8String(native_read_field_@(member.name)(i, handle));", template)
                 self.assertIn("Marshal.PtrToStringUni(native_read_field_@(member.name)(i, handle)) ?? \"\"", template)
+
+    def test_generated_csharp_templates_marshal_narrow_strings_as_utf8(self):
+        """Narrow strings must not use the ANSI code page, and writes must reject invalid UTF-16."""
+        for template_name in ("msg.cs.em", "srv.cs.em"):
+            with self.subTest(template=template_name):
+                template = read_template(template_name)
+                self.assertNotIn("PtrToStringAnsi", template)
+                self.assertNotIn("UnmanagedType.LPStr", template)
+                self.assertIn("new System.Text.UTF8Encoding(false, true)", template)
+                self.assertIn("EncodeUtf8(", template)
 
     def test_generated_csharp_templates_guard_fixed_array_size_and_pointcloud_overflow(self):
         """Generated fixed-array and PointCloud2 paths must keep size guards."""

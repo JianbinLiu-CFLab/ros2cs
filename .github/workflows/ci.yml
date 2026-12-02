@@ -13,7 +13,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        distro: [humble, jazzy]
+        include:
+          # The ros:humble (Ubuntu 22.04) apt sources have no sccache package; Humble builds uncached.
+          - distro: humble
+            sccache: false
+          - distro: jazzy
+            sccache: true
     container:
       image: ros:${{ matrix.distro }}
 
@@ -33,7 +38,10 @@ jobs:
       - name: Install workflow dependencies
         run: |
           apt-get update
-          apt-get install -y python3-vcstool sccache
+          apt-get install -y python3-vcstool
+          if [ "${{ matrix.sccache }}" = "true" ]; then
+            apt-get install -y sccache
+          fi
 
       - name: Install .NET 10 SDK
         uses: actions/setup-dotnet@v4
@@ -50,6 +58,7 @@ jobs:
             nuget-${{ runner.os }}-
 
       - name: Cache sccache compiler outputs
+        if: matrix.sccache
         uses: actions/cache@v4
         with:
           path: /github/home/.cache/sccache
@@ -72,8 +81,12 @@ jobs:
         working-directory: ros2cs_ws
         run: |
           . /opt/ros/${{ matrix.distro }}/setup.sh
-          # Reset counters so the later stats step reports only this build.
-          sccache --zero-stats
+          launcher_args=""
+          if [ "${{ matrix.sccache }}" = "true" ]; then
+            # Reset counters so the later stats step reports only this build.
+            sccache --zero-stats
+            launcher_args="-DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache"
+          fi
           # Build the selected test package and all dependencies needed to compile it.
           # --merge-install keeps one install tree, matching the setup.sh sourcing used below.
           colcon build \
@@ -82,36 +95,39 @@ jobs:
             --event-handlers console_direct+ \
             --cmake-args \
               -DBUILD_TESTING=ON \
-              -DCMAKE_C_COMPILER_LAUNCHER=sccache \
-              -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+              $launcher_args
 
       - name: Build ros2cs examples
         working-directory: ros2cs_ws
         run: |
           . /opt/ros/${{ matrix.distro }}/setup.sh
           . install/setup.sh
+          launcher_args=""
+          if [ "${{ matrix.sccache }}" = "true" ]; then
+            launcher_args="-DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache"
+          fi
           # Build examples plus dependencies so the later service/client smoke can run.
           # --merge-install keeps one install tree, matching the setup.sh sourcing used below.
           colcon build \
             --packages-up-to ros2cs_examples \
             --merge-install \
             --event-handlers console_direct+ \
-            --cmake-args \
-              -DCMAKE_C_COMPILER_LAUNCHER=sccache \
-              -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+            --cmake-args $launcher_args
 
       - name: Build ros2cs spin benchmarks
         working-directory: ros2cs_ws
         run: |
           . /opt/ros/${{ matrix.distro }}/setup.sh
           . install/setup.sh
+          launcher_args=""
+          if [ "${{ matrix.sccache }}" = "true" ]; then
+            launcher_args="-DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache"
+          fi
           colcon build \
             --packages-up-to ros2cs_spin_benchmarks \
             --merge-install \
             --event-handlers console_direct+ \
-            --cmake-args \
-              -DCMAKE_C_COMPILER_LAUNCHER=sccache \
-              -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+            --cmake-args $launcher_args
 
       - name: Run ros2cs benchmark smoke
         working-directory: ros2cs_ws
@@ -207,7 +223,7 @@ jobs:
           done
 
       - name: Show sccache stats
-        if: always()
+        if: always() && matrix.sccache
         run: sccache --show-stats
 
       - name: Run ros2cs tests

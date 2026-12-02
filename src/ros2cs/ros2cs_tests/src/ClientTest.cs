@@ -20,6 +20,7 @@
 // - Added non-ASCII string client/service round-trip coverage.
 // - Added coverage that a response unmarshal failure faults the pending call.
 // - Added coverage that an unwritable service response still completes the client call.
+// - Added coverage that service response write failures are logged outside the service mutex.
 
 using System;
 using System.Linq;
@@ -196,6 +197,43 @@ namespace ROS2.Test
                 Assert.That(result.String_value, Is.EqualTo(""), "a default response is sent instead");
                 Assert.That(result.Int32_value, Is.Zero);
             }
+        }
+
+        [Test]
+        public void ServiceResponseWriteFailureLogsOutsideServiceMutex()
+        {
+            const string serviceName = "unwritable_response_logging_service";
+            using var service = Node.CreateService<test_msgs.srv.BasicTypes_Request, test_msgs.srv.BasicTypes_Response>(
+                serviceName,
+                request => new test_msgs.srv.BasicTypes_Response { String_value = null });
+            using var client = Node.CreateClient<test_msgs.srv.BasicTypes_Request, test_msgs.srv.BasicTypes_Response>(
+                serviceName);
+            LogLevel previousLevel = Ros2csLogger.LogLevel;
+            int errorLogs = 0;
+            bool loggedUnderServiceMutex = false;
+            try
+            {
+                Ros2csLogger.LogLevel = LogLevel.ERROR;
+                Ros2csLogger.SetCallback(LogLevel.ERROR, _ =>
+                {
+                    errorLogs++;
+                    loggedUnderServiceMutex |= Monitor.IsEntered(service.Mutex);
+                });
+
+                using var request = new test_msgs.srv.BasicTypes_Request();
+                Task<test_msgs.srv.BasicTypes_Response> responseTask = client.CallAsync(request);
+                SpinUntil(() => responseTask.IsCompleted, "The client did not receive a response to an unwritable one.");
+                Assert.That(responseTask.IsFaulted, Is.False, responseTask.Exception?.ToString());
+                responseTask.Result.Dispose();
+            }
+            finally
+            {
+                Ros2csLogger.SetCallback(LogLevel.ERROR, null);
+                Ros2csLogger.LogLevel = previousLevel;
+            }
+
+            Assert.That(errorLogs, Is.EqualTo(1), "the write failure is logged once");
+            Assert.That(loggedUnderServiceMutex, Is.False, "logger callbacks run after the service mutex is released");
         }
 
         [Test]

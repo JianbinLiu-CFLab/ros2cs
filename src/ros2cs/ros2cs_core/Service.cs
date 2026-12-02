@@ -21,6 +21,7 @@
 // - Made disposal state volatile for node/entity visibility.
 // - Return a default response when a service callback throws so clients do not hang indefinitely.
 // - Return a default response when the callback's response cannot be written to native memory.
+// - Log response write failures after releasing the service mutex.
 
 using System;
 using System.Collections.Generic;
@@ -112,36 +113,50 @@ namespace ROS2
     /// <param name="msg">Message to be send</param>
     private void SendResp(rcl_rmw_request_id_t header, O msg)
     {
-      lock (mutex)
+      Exception writeError = null;
+      try
       {
-        if (disposed || !Ros2cs.Ok())
+        lock (mutex)
         {
-          return;
-        }
-
-        O fallback = default(O);
-        try
-        {
-          MessageInternals msgInternals = WriteResponse(msg, ref fallback);
-          int ret = NativeRcl.rcl_send_response(ref serviceHandle, ref header, msgInternals.Handle);
-          if ((RCLReturnEnum)ret == RCLReturnEnum.RCL_RET_OK)
+          if (disposed || !Ros2cs.Ok())
           {
             return;
           }
 
-          string errorMessage = Utils.PopRclErrorString();
-          if (errorMessage != null &&
-              errorMessage.IndexOf("client will not receive response", StringComparison.Ordinal) >= 0)
+          O fallback = default(O);
+          try
           {
-            // Late responses can occur during reconnect/shutdown; rcl reports them even though no fix is needed.
-            return;
-          }
+            MessageInternals msgInternals = WriteResponse(msg, ref fallback, out writeError);
+            int ret = NativeRcl.rcl_send_response(ref serviceHandle, ref header, msgInternals.Handle);
+            if ((RCLReturnEnum)ret == RCLReturnEnum.RCL_RET_OK)
+            {
+              return;
+            }
 
-          Utils.ThrowRclException(ret, errorMessage);
+            string errorMessage = Utils.PopRclErrorString();
+            if (errorMessage != null &&
+                errorMessage.IndexOf("client will not receive response", StringComparison.Ordinal) >= 0)
+            {
+              // Late responses can occur during reconnect/shutdown; rcl reports them even though no fix is needed.
+              return;
+            }
+
+            Utils.ThrowRclException(ret, errorMessage);
+          }
+          finally
+          {
+            fallback?.Dispose();
+          }
         }
-        finally
+      }
+      finally
+      {
+        // Logger callbacks are user code: calling them under the service mutex could re-enter Dispose or
+        // Shutdown and invert the waitSetMutex -> service mutex lock order.
+        if (writeError != null)
         {
-          fallback?.Dispose();
+          logger.LogError(
+            "Service response for topic '" + topic + "' could not be written; sending a default response: " + writeError);
         }
       }
     }
@@ -151,9 +166,11 @@ namespace ROS2
     /// Nothing has been sent when this fails, so answering with a default response, as for a throwing
     /// callback, completes the client call without sending twice. A failed rcl_send_response is not
     /// retried. <paramref name="fallback"/> receives the default response, which the caller disposes.
+    /// <paramref name="writeError"/> receives the write failure, which the caller logs outside the mutex.
     /// </remarks>
-    private MessageInternals WriteResponse(O msg, ref O fallback)
+    private MessageInternals WriteResponse(O msg, ref O fallback, out Exception writeError)
     {
+      writeError = null;
       try
       {
         MessageInternals msgInternals = MessageTypeSupportHelper.AsMessageInternals(msg, nameof(msg));
@@ -162,8 +179,7 @@ namespace ROS2
       }
       catch (Exception e)
       {
-        logger.LogError(
-          "Service response for topic '" + topic + "' could not be written; sending a default response: " + e);
+        writeError = e;
         fallback = new O();
         MessageInternals fallbackInternals = MessageTypeSupportHelper.AsMessageInternals(fallback, nameof(fallback));
         fallbackInternals.WriteNativeMessage();
