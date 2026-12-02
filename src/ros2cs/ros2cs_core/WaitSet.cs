@@ -19,6 +19,7 @@
 // - Removed the unused wrapper Clear method; resizing is the active spin path.
 // - Removed the unused unbounded wait overload.
 // - Pinned per-kind handle storage so rcl never retains a stack-local handle address.
+// - Added a wait-set init fault-injection point and released a native wait set when the constructor fails.
 
 using System;
 using System.Runtime.InteropServices;
@@ -72,6 +73,7 @@ namespace ROS2
       Handle = NativeRcl.rcl_get_zero_initialized_wait_set();
       NativeLifecycleFault fault = NativeLifecycleFaultInjection.Decide(NativeLifecycleCall.WaitSetInit, null);
       int ret;
+      bool nativeInitialized = false;
       if (fault == NativeLifecycleFault.RejectBeforeNativeCall)
       {
         ret = (int)RCLReturnEnum.RCL_RET_INVALID_ARGUMENT;
@@ -92,10 +94,23 @@ namespace ROS2
           (UIntPtr)0, // events: ros2cs does not register events
           ref context,
           allocator);
+        nativeInitialized = ret == (int)RCLReturnEnum.RCL_RET_OK;
         if (fault == NativeLifecycleFault.FailAfterNativeCall)
         {
           ret = (int)RCLReturnEnum.RCL_RET_ERROR;
         }
+      }
+
+      if (ret != (int)RCLReturnEnum.RCL_RET_OK)
+      {
+        // A throwing constructor leaves no owner, so release a native wait set here instead of in the
+        // finalizer, which could run after the context it was created for has been finalized.
+        if (nativeInitialized)
+        {
+          NativeRcl.rcl_wait_set_fini(ref Handle);
+        }
+        disposed = true;
+        GC.SuppressFinalize(this);
       }
       Utils.CheckReturnEnum(ret);
     }

@@ -9,6 +9,7 @@ Ros2cs
 > - Declared the JianbinLiu-CFLab `main` branch as the maintained integration line.
 > - Updated tests/examples target framework references to .NET 10.
 > - Documented the supported ROS 2 Lyrical Windows runtime and artifact line.
+> - Documented the Humble and Jazzy Linux CI matrix.
 
 A C# .NET library for ROS2, including C# implementation of rcl APIs, message generation, tests and examples.
 
@@ -83,8 +84,9 @@ Historical/project OS targets:
 - Windows 10 / Windows 10 LTSC (powershell)
 - Windows 11 (powershell)
 
-> The current Jazzy and Lyrical Windows validation evidence is Windows 10 LTSC
-> locally. Ubuntu 24.04 CI currently covers Jazzy. Treat Windows 11, Ubuntu
+> The current Humble, Jazzy and Lyrical Windows validation evidence is Windows 10
+> LTSC locally. Linux CI covers Humble (`ros:humble` container) and Jazzy
+> (`ros:jazzy` container); there is no Lyrical Linux CI. Treat Windows 11, Ubuntu
 > 20.04/22.04, native/non-container Ubuntu 24.04, and non-FastRTPS RMW entries
 > as expected or legacy targets until they have fresh build/test evidence.
 

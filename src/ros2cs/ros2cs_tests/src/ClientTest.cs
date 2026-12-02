@@ -18,6 +18,8 @@
 // - Added synchronous call reentry guard coverage.
 // - Added explicit service QoS client-call coverage.
 // - Added non-ASCII string client/service round-trip coverage.
+// - Added coverage that a response unmarshal failure faults the pending call.
+// - Added coverage that an unwritable service response still completes the client call.
 
 using System;
 using System.Linq;
@@ -159,6 +161,41 @@ namespace ROS2.Test
             using test_msgs.srv.BasicTypes_Response result = responseTask.Result;
 
             Assert.That(result.String_value, Is.EqualTo(MessagesTest.NonAsciiText));
+        }
+
+        [Test]
+        public void ClientServiceRoundTripWithInvalidResponseStringCompletesWithDefaultResponse()
+        {
+            const string serviceName = "invalid_string_response_service";
+            bool returnNullResponse = false;
+            using var service = Node.CreateService<test_msgs.srv.BasicTypes_Request, test_msgs.srv.BasicTypes_Response>(
+                serviceName,
+                request =>
+                {
+                    if (returnNullResponse)
+                    {
+                        return null;
+                    }
+                    var response = new test_msgs.srv.BasicTypes_Response();
+                    response.Int32_value = 7;
+                    response.String_value = null;
+                    return response;
+                });
+            using var client = Node.CreateClient<test_msgs.srv.BasicTypes_Request, test_msgs.srv.BasicTypes_Response>(
+                serviceName);
+
+            foreach (bool nullResponse in new[] { false, true })
+            {
+                returnNullResponse = nullResponse;
+                using var request = new test_msgs.srv.BasicTypes_Request();
+                Task<test_msgs.srv.BasicTypes_Response> responseTask = client.CallAsync(request);
+                SpinUntil(() => responseTask.IsCompleted, "The client did not receive a response to an unwritable one.");
+                Assert.That(responseTask.IsFaulted, Is.False, responseTask.Exception?.ToString());
+                using test_msgs.srv.BasicTypes_Response result = responseTask.Result;
+
+                Assert.That(result.String_value, Is.EqualTo(""), "a default response is sent instead");
+                Assert.That(result.Int32_value, Is.Zero);
+            }
         }
 
         [Test]

@@ -24,11 +24,12 @@
 // - Added TryShutdown/TryRemoveNode release outcomes; a retryable shutdown failure keeps the context
 //   owned so the next Shutdown resumes it, and Init is rejected until then.
 // - Kept uncertain rcl_shutdown errors in the shutdown result and ignored same-thread reentry.
-// - Rolled back the context when wait-set initialization fails.
+// - Rolled back the context through the shutdown state machine when wait-set initialization fails.
 
 using System;
 using System.Linq;
 using System.Collections.Generic;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 
 namespace ROS2
@@ -166,6 +167,7 @@ namespace ROS2
             "Ros2cs cannot initialize while a previous shutdown still owns the native context; call Shutdown again first.");
         }
 
+        Exception waitSetError = null;
         lock (contextMutex)
         {
           default_allocator = NativeRcl.rcutils_get_default_allocator();
@@ -175,37 +177,24 @@ namespace ROS2
           {
             WaitSet = new WaitSet(ref global_context, default_allocator);
           }
-          catch (Exception waitSetError)
+          catch (Exception e)
           {
-            List<Exception> cleanupErrors = new List<Exception> { waitSetError };
-            int shutdownRet = NativeLifecycleFaultInjection.Invoke(
-              NativeLifecycleCall.Shutdown,
-              null,
-              () => NativeRcl.rcl_shutdown(ref global_context));
-            if (shutdownRet != (int)RCLReturnEnum.RCL_RET_OK &&
-                shutdownRet != (int)RCLReturnEnum.RCL_RET_ALREADY_SHUTDOWN)
-            {
-              cleanupErrors.Add(Utils.CreateRclException(shutdownRet, Utils.PopRclErrorString()));
-            }
-
-            int contextFiniRet = NativeLifecycleFaultInjection.Invoke(
-              NativeLifecycleCall.ContextFini,
-              null,
-              () => NativeRcl.rcl_context_fini(ref global_context));
-            if (contextFiniRet != (int)RCLReturnEnum.RCL_RET_OK)
-            {
-              cleanupErrors.Add(Utils.CreateRclException(contextFiniRet, Utils.PopRclErrorString()));
-            }
-
-            WaitSet = null;
-            global_context = NativeRcl.rcl_get_zero_initialized_context();
-            contextFinalized = true;
-            throw new AggregateException(cleanupErrors);
+            waitSetError = e;
           }
-          useDirectSpinFallback = ResolveDirectSpinFallback(out directSpinFallbackReason);
-          directSpinFallbackLogged = 0;
-          initialized = true;
+          if (waitSetError == null)
+          {
+            useDirectSpinFallback = ResolveDirectSpinFallback(out directSpinFallbackReason);
+            directSpinFallbackLogged = 0;
+            initialized = true;
+          }
+          // The context is live either way; a failed Init hands it to the shutdown state machine below.
           contextFinalized = false;
+        }
+        if (waitSetError != null)
+        {
+          // Outside contextMutex: the shutdown path takes waitSetMutex, which ranks after Ros2cs.mutex
+          // but must not be taken under the contextMutex leaf.
+          RollBackFailedInit(waitSetError);
         }
         lastShutdownResult = NativeReleaseResult.AlreadyReleased;
         lastShutdownError = null;
@@ -215,6 +204,37 @@ namespace ROS2
           destructorFinalizerSuppressed = false;
         }
       }
+    }
+
+    /// <summary>Release the context of an Init that failed after rclcs_init succeeded.</summary>
+    /// <remarks>
+    /// Uses the same steps as Shutdown, so a rollback that cannot release the context keeps it owned:
+    /// Init stays rejected and the next Shutdown resumes the failed step. Rethrows the original Init
+    /// error when the rollback is clean, otherwise throws it together with the rollback errors.
+    /// </remarks>
+    private static void RollBackFailedInit(Exception initError)
+    {
+      shutdownPending = true;
+      rclShutdownCompleted = false;
+      shutdownTerminalErrors = null;
+      shutdownRunning = true;
+      AggregateException rollbackError;
+      try
+      {
+        ContinueShutdown(out rollbackError);
+      }
+      finally
+      {
+        shutdownRunning = false;
+      }
+
+      if (rollbackError == null)
+      {
+        ExceptionDispatchInfo.Capture(initError).Throw();
+      }
+      List<Exception> errors = new List<Exception> { initError };
+      errors.AddRange(rollbackError.InnerExceptions);
+      throw new AggregateException("Ros2cs initialization failed and its rollback reported errors.", errors);
     }
 
     /// <summary>Return the active RMW implementation identifier reported by the native rmw layer.</summary>

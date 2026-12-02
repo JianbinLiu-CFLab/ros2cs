@@ -20,6 +20,7 @@
 // - Isolated user callback exceptions from native response handling.
 // - Made disposal state volatile for node/entity visibility.
 // - Return a default response when a service callback throws so clients do not hang indefinitely.
+// - Return a default response when the callback's response cannot be written to native memory.
 
 using System;
 using System.Collections.Generic;
@@ -118,23 +119,55 @@ namespace ROS2
           return;
         }
 
+        O fallback = default(O);
+        try
+        {
+          MessageInternals msgInternals = WriteResponse(msg, ref fallback);
+          int ret = NativeRcl.rcl_send_response(ref serviceHandle, ref header, msgInternals.Handle);
+          if ((RCLReturnEnum)ret == RCLReturnEnum.RCL_RET_OK)
+          {
+            return;
+          }
+
+          string errorMessage = Utils.PopRclErrorString();
+          if (errorMessage != null &&
+              errorMessage.IndexOf("client will not receive response", StringComparison.Ordinal) >= 0)
+          {
+            // Late responses can occur during reconnect/shutdown; rcl reports them even though no fix is needed.
+            return;
+          }
+
+          Utils.ThrowRclException(ret, errorMessage);
+        }
+        finally
+        {
+          fallback?.Dispose();
+        }
+      }
+    }
+
+    /// <summary>Copy the response into native memory, or a default response when that fails.</summary>
+    /// <remarks>
+    /// Nothing has been sent when this fails, so answering with a default response, as for a throwing
+    /// callback, completes the client call without sending twice. A failed rcl_send_response is not
+    /// retried. <paramref name="fallback"/> receives the default response, which the caller disposes.
+    /// </remarks>
+    private MessageInternals WriteResponse(O msg, ref O fallback)
+    {
+      try
+      {
         MessageInternals msgInternals = MessageTypeSupportHelper.AsMessageInternals(msg, nameof(msg));
         msgInternals.WriteNativeMessage();
-        int ret = NativeRcl.rcl_send_response(ref serviceHandle, ref header, msgInternals.Handle);
-        if ((RCLReturnEnum)ret == RCLReturnEnum.RCL_RET_OK)
-        {
-          return;
-        }
-
-        string errorMessage = Utils.PopRclErrorString();
-        if (errorMessage != null &&
-            errorMessage.IndexOf("client will not receive response", StringComparison.Ordinal) >= 0)
-        {
-          // Late responses can occur during reconnect/shutdown; rcl reports them even though no fix is needed.
-          return;
-        }
-
-        Utils.ThrowRclException(ret, errorMessage);
+        return msgInternals;
+      }
+      catch (Exception e)
+      {
+        logger.LogError(
+          "Service response for topic '" + topic + "' could not be written; sending a default response: " + e);
+        fallback = new O();
+        MessageInternals fallbackInternals = MessageTypeSupportHelper.AsMessageInternals(fallback, nameof(fallback));
+        fallbackInternals.WriteNativeMessage();
+        return fallbackInternals;
       }
     }
 

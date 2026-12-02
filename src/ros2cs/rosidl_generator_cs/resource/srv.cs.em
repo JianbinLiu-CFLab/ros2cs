@@ -6,7 +6,8 @@
 @#  - Added unmanaged function pointer annotations for generated delegates.
 @#  - Retained generated native library handles to keep delegates valid.
 @#  - Removed generated finalizers that called native message destroy functions during runtime teardown.
-@#  - Marshalled narrow strings as explicit UTF-8 and rejected failed string assignments.
+@#  - Marshalled narrow strings as explicit UTF-8 and rejected null, NUL-containing, unencodable
+@#    and failed string assignments.
 @#
 @# Included from rosidl_generator_cs/resource/idl.cs.em
 @#
@@ -73,6 +74,7 @@ public class @(message_class) : @(internals_interface), @(parent_interface)
   private bool disposed;
 
 @[if has_narrow_string]@
+  // Lenient on read: invalid UTF-8 from another node decodes to U+FFFD instead of failing the take.
   private static string ReadUtf8String(IntPtr pointer)
   {
     if (pointer == IntPtr.Zero)
@@ -94,15 +96,28 @@ public class @(message_class) : @(internals_interface), @(parent_interface)
     return System.Text.Encoding.UTF8.GetString(bytes);
   }
 
-  private static byte[] EncodeUtf8(string value)
+  // Strict on write: an unpaired UTF-16 surrogate throws instead of being replaced silently.
+  private static readonly System.Text.Encoding StrictUtf8 = new System.Text.UTF8Encoding(false, true);
+
+  // ROS 2 strings are NUL-terminated, so an embedded NUL would truncate the value; reject it instead.
+  private static byte[] EncodeUtf8(string value, string fieldName)
   {
-    byte[] bytes = System.Text.Encoding.UTF8.GetBytes(value);
-    byte[] nulTerminated = new byte[bytes.Length + 1];
-    if (bytes.Length > 0)
+    if (value.IndexOf('\0') >= 0)
     {
-      System.Array.Copy(bytes, nulTerminated, bytes.Length);
+      throw new InvalidOperationException("String field " + fieldName + " contains a NUL character");
     }
-    return nulTerminated;
+
+    try
+    {
+      int byteCount = StrictUtf8.GetByteCount(value);
+      byte[] buffer = new byte[byteCount + 1];
+      StrictUtf8.GetBytes(value, 0, value.Length, buffer, 0);
+      return buffer;
+    }
+    catch (System.Text.EncoderFallbackException e)
+    {
+      throw new InvalidOperationException("String field " + fieldName + " is not valid UTF-16", e);
+    }
   }
 @[end if]@
 
@@ -679,7 +694,7 @@ public class @(message_class) : @(internals_interface), @(parent_interface)
     {
       throw new InvalidOperationException("String field @(member.name) cannot be null");
     }
-    if (!native_write_field_@(member.name)(handle, EncodeUtf8(@(get_field_name(member.type, member.name, message_class)))))
+    if (!native_write_field_@(member.name)(handle, EncodeUtf8(@(get_field_name(member.type, member.name, message_class)), "@(member.name)")))
     {
       throw new InvalidOperationException("Failed to write string field @(member.name)");
     }
@@ -687,6 +702,10 @@ public class @(message_class) : @(internals_interface), @(parent_interface)
     if (@(get_field_name(member.type, member.name, message_class)) == null)
     {
       throw new InvalidOperationException("String field @(member.name) cannot be null");
+    }
+    if (@(get_field_name(member.type, member.name, message_class)).IndexOf('\0') >= 0)
+    {
+      throw new InvalidOperationException("String field @(member.name) contains a NUL character");
     }
     if (!native_write_field_@(member.name)(handle, @(get_field_name(member.type, member.name, message_class))))
     {
@@ -726,7 +745,7 @@ public class @(message_class) : @(internals_interface), @(parent_interface)
         {
           throw new InvalidOperationException("String field @(member.name)[" + i + "] cannot be null");
         }
-        if (!native_write_field_@(member.name)(EncodeUtf8(@(get_field_name(member.type, member.name, message_class))[i]), i, handle))
+        if (!native_write_field_@(member.name)(EncodeUtf8(@(get_field_name(member.type, member.name, message_class))[i], "@(member.name)[" + i + "]"), i, handle))
         {
           throw new InvalidOperationException("Failed to write string field @(member.name)[" + i + "]");
         }
@@ -734,6 +753,10 @@ public class @(message_class) : @(internals_interface), @(parent_interface)
         if (@(get_field_name(member.type, member.name, message_class))[i] == null)
         {
           throw new InvalidOperationException("String field @(member.name)[" + i + "] cannot be null");
+        }
+        if (@(get_field_name(member.type, member.name, message_class))[i].IndexOf('\0') >= 0)
+        {
+          throw new InvalidOperationException("String field @(member.name)[" + i + "] contains a NUL character");
         }
         if (!native_write_field_@(member.name)(@(get_field_name(member.type, member.name, message_class))[i], i, handle))
         {
