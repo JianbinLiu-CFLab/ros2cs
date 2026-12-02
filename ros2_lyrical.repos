@@ -2,8 +2,10 @@
 #
 # Modifications by Jianbin Liu:
 # - Add a ROS 2 Lyrical preview repository set parallel to the Jazzy maintenance line.
-# - Keep rosidl_python on the JianbinLiu-CFLab fork pinned to a verified commit
-#   so shortened Python extension target support can be carried forward.
+# - Keep rosidl_python on the JianbinLiu-CFLab fork pinned to a verified commit.
+#   The current pin is upstream 0.27.2 and does not carry the shortened Python
+#   extension CMake target patch used by the Jazzy and Humble pins; backport it
+#   only if a Lyrical build hits the MSVC path limit.
 # - Preserve verified build-tool pins used by the Jazzy Windows build.
 
 repositories:

@@ -3,8 +3,10 @@
 # Modifications by Jianbin Liu:
 # - Added legacy/unmaintained status header.
 # - Pointed dotnet_cmake_module to the maintained fork commit with fixed test registration.
-# - Pinned rosidl_python to the Humble 0.14.6 commit so a src/ros2 checkout left by another
-#   distro cannot shadow it.
+# - Pinned rosidl_python to the JianbinLiu-CFLab Humble fork commit that shortens generated
+#   Python extension CMake targets (0.14.6 plus the backport of the Jazzy fork patch), to reduce
+#   the risk of MSVC path-length failures on long Windows build roots, and so a src/ros2 checkout
+#   left by another distro cannot shadow it.
 #
 # Humble is built and tested in Linux CI; ros2_jazzy.repos remains the primary maintenance line.
 
@@ -12,7 +14,7 @@ repositories:
   ros2/rosidl_python:
     type: git
     url: https://github.com/JianbinLiu-CFLab/rosidl_python.git
-    version: 3971c5f59606fa33097f0ad9c36b6438dbb0b523
+    version: 5ba6164cb27427d66496dcb047d41337df2caab9
   ros2/rosidl_defaults:
     type: git
     url: https://github.com/ros2/rosidl_defaults.git

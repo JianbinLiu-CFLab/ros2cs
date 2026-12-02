@@ -17,8 +17,15 @@ jobs:
           # The ros:humble (Ubuntu 22.04) apt sources have no sccache package; Humble builds uncached.
           - distro: humble
             sccache: false
+            benchmark_modes: wait-set direct
           - distro: jazzy
             sccache: true
+            benchmark_modes: wait-set direct
+          # Lyrical defaults to the direct spin fallback (ROS_DISTRO=lyrical), so CI covers only that
+          # path; the wait-set path is not supported there yet.
+          - distro: lyrical
+            sccache: false
+            benchmark_modes: direct
     container:
       image: ros:${{ matrix.distro }}
 
@@ -42,12 +49,38 @@ jobs:
           if [ "${{ matrix.sccache }}" = "true" ]; then
             apt-get install -y sccache
           fi
+          if [ "${{ matrix.distro }}" = "lyrical" ]; then
+            # The ros:lyrical (Ubuntu 26.04) image lacks the .NET 10 runtime dependencies; without ICU
+            # the dotnet host aborts. Keep globalization enabled rather than using invariant mode.
+            apt-get install -y \
+              ca-certificates \
+              libc6 \
+              libgcc-s1 \
+              libgssapi-krb5-2 \
+              libicu78 \
+              libssl3t64 \
+              libstdc++6 \
+              tzdata
+          fi
 
       - name: Install .NET 10 SDK
         uses: actions/setup-dotnet@v4
         with:
           # Tests/examples use the current preview SDK line while libraries remain netstandard2.0.
           dotnet-version: 10.0.x
+
+      - name: Record runtime environment
+        run: |
+          . /opt/ros/${{ matrix.distro }}/setup.sh
+          cat /etc/os-release
+          echo "ROS_DISTRO=$ROS_DISTRO"
+          echo "ROS2CS_SPIN_FALLBACK=${ROS2CS_SPIN_FALLBACK:-auto}"
+          echo "RMW_IMPLEMENTATION=${RMW_IMPLEMENTATION:-default}"
+          echo "benchmark_modes=${{ matrix.benchmark_modes }}"
+          python3 --version
+          cmake --version
+          dotnet --info
+          test "$ROS_DISTRO" = "${{ matrix.distro }}"
 
       - name: Cache NuGet packages
         uses: actions/cache@v4
@@ -142,7 +175,7 @@ jobs:
           fi
           source_root="$GITHUB_WORKSPACE/ros2cs_ws/src/ros2cs"
           benchmark=install/lib/ros2cs_spin_benchmarks/dotnet/ros2cs_spin_benchmark.dll
-          for mode in wait-set direct; do
+          for mode in ${{ matrix.benchmark_modes }}; do
             if [ "$mode" = "direct" ]; then
               fallback=direct
             else
