@@ -4,9 +4,9 @@
 # - Added legacy/unmaintained status header.
 # - Pointed dotnet_cmake_module to the maintained fork commit with fixed test registration.
 # - Pinned rosidl_python to the JianbinLiu-CFLab Humble fork commit that shortens generated
-#   Python extension CMake targets (0.14.6 plus the backport of the Jazzy fork patch), so long
-#   Windows build roots stay under the MSVC path limit and a src/ros2 checkout left by another
-#   distro cannot shadow it.
+#   Python extension CMake targets (0.14.6 plus the backport of the Jazzy fork patch), to reduce
+#   the risk of MSVC path-length failures on long Windows build roots, and so a src/ros2 checkout
+#   left by another distro cannot shadow it.
 #
 # Humble is built and tested in Linux CI; ros2_jazzy.repos remains the primary maintenance line.
 

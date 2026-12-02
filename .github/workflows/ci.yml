@@ -49,6 +49,19 @@ jobs:
           if [ "${{ matrix.sccache }}" = "true" ]; then
             apt-get install -y sccache
           fi
+          if [ "${{ matrix.distro }}" = "lyrical" ]; then
+            # The ros:lyrical (Ubuntu 26.04) image lacks the .NET 10 runtime dependencies; without ICU
+            # the dotnet host aborts. Keep globalization enabled rather than using invariant mode.
+            apt-get install -y \
+              ca-certificates \
+              libc6 \
+              libgcc-s1 \
+              libgssapi-krb5-2 \
+              libicu78 \
+              libssl3t64 \
+              libstdc++6 \
+              tzdata
+          fi
 
       - name: Install .NET 10 SDK
         uses: actions/setup-dotnet@v4
