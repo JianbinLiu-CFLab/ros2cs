@@ -53,26 +53,28 @@ This maintenance branch keeps the historical ros2cs platform goals, but current 
 
 Verified in the current local validation:
 
-- Windows 10 IoT Enterprise LTSC 2021 (`10.0.19044`) with ROS 2 Jazzy and ROS 2 Lyrical.
+- Windows 10 IoT Enterprise LTSC 2021 (`10.0.19044`) with ROS 2 Humble, Jazzy and Lyrical.
 - `RMW_IMPLEMENTATION=rmw_fastrtps_cpp`.
 - MSVC toolchain with Ninja generator.
-- `ros2cs` workspace build/test for the Jazzy and Lyrical source workspaces.
+- `ros2cs` workspace build/test for the Humble, Jazzy and Lyrical source workspaces.
 - ROS2 For Unity Windows standalone artifact validation for the Jazzy and Lyrical runtime artifacts.
 - `ros2cs_common`, `ros2cs_core`, and generated message assemblies remain `netstandard2.0`.
 - `ros2cs_tests` and `ros2cs_examples` target `net10.0`.
 
 Verified in the current CI validation:
 
-- Ubuntu 24.04 GitHub Actions runner with the `ros:jazzy` container image.
-- `colcon build --packages-up-to ros2cs_tests` and `colcon test` for the Jazzy
-  source workspace, with the test gate rejecting zero executed test cases.
+- Ubuntu 24.04 GitHub Actions runner with the `ros:humble` and `ros:jazzy`
+  container images.
+- `colcon build --packages-up-to ros2cs_tests` and `colcon test` for the Humble
+  and Jazzy source workspaces, with the test gate rejecting zero executed test
+  cases.
 
 Not yet verified in the current maintenance round:
 
 - Ubuntu 20.04 / 22.04.
 - Ubuntu 24.04 outside the CI container setup.
 - Windows 11.
-- ROS 2 Foxy / Galactic / Humble / Rolling on this branch.
+- ROS 2 Foxy / Galactic / Rolling on this branch.
 - Broad cross-platform Unity Player validation beyond the recorded Windows Jazzy/Lyrical artifact path.
 
 ### Platform goals and legacy matrix
@@ -115,7 +117,7 @@ After cloning the project and importing .repos, you can simply put your message 
 Please follow the OS-specific instructions for your build:
 
 - [Ubuntu Instructions](README-UBUNTU.md) - legacy, not recently verified for this Jazzy maintenance branch
-- [Windows Instructions](README-WINDOWS.md) - current validation targets are Windows 10 LTSC + Jazzy/Lyrical
+- [Windows Instructions](README-WINDOWS.md) - current validation targets are Windows 10 LTSC + Humble/Jazzy/Lyrical
 
 Windows build profiles for full validation, daily core/test iteration, and
 generator/template iteration are documented in
