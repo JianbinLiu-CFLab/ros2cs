@@ -112,6 +112,122 @@ namespace ROS2.Test
             Assert.DoesNotThrow(() => node.Dispose());
         }
 
+        /// <summary>Fails the first wait-set init, then applies a fault to the first matching rollback call.</summary>
+        private static int[] InstallWaitSetInitFailure(
+            NativeLifecycleFault waitSetFault,
+            NativeLifecycleCall rollbackTarget = NativeLifecycleCall.Shutdown,
+            NativeLifecycleFault rollbackFault = NativeLifecycleFault.None)
+        {
+            // Counts: [0] wait-set init, [1] rcl_shutdown, [2] rcl_context_fini decisions.
+            int[] calls = new int[3];
+            bool waitSetArmed = true;
+            bool rollbackArmed = true;
+            NativeLifecycleFaultInjection.Hook = (call, owner) =>
+            {
+                if (call == NativeLifecycleCall.WaitSetInit)
+                {
+                    calls[0]++;
+                    NativeLifecycleFault decision = waitSetArmed ? waitSetFault : NativeLifecycleFault.None;
+                    waitSetArmed = false;
+                    return decision;
+                }
+                if (call == NativeLifecycleCall.Shutdown)
+                {
+                    calls[1]++;
+                }
+                if (call == NativeLifecycleCall.ContextFini)
+                {
+                    calls[2]++;
+                }
+                if (call == rollbackTarget && rollbackArmed)
+                {
+                    rollbackArmed = false;
+                    return rollbackFault;
+                }
+                return NativeLifecycleFault.None;
+            };
+            return calls;
+        }
+
+        [Test]
+        public void WaitSetInitFailureRollsBackContextAndAllowsRetry()
+        {
+            Ros2cs.Shutdown();
+            int[] calls = InstallWaitSetInitFailure(NativeLifecycleFault.FailBeforeNativeCall);
+
+            Exception error = Assert.Catch(() => Ros2cs.Init());
+            Assert.That(error, Is.InstanceOf<RuntimeError>(), "a clean rollback rethrows the original Init error");
+            Assert.That(Ros2cs.Ok(), Is.False);
+            Assert.That(Ros2cs.GetWaitSetForTests(), Is.Null);
+            Assert.That(calls[1], Is.EqualTo(1));
+            Assert.That(calls[2], Is.EqualTo(1));
+            Assert.That(Ros2cs.TryShutdown(out _), Is.EqualTo(NativeReleaseResult.AlreadyReleased));
+
+            Ros2cs.Init();
+            Assert.That(Ros2cs.Ok(), Is.True);
+        }
+
+        [Test]
+        public void WaitSetInitFailureAfterNativeInitReleasesWaitSetAndAllowsRetry()
+        {
+            Ros2cs.Shutdown();
+            int[] calls = InstallWaitSetInitFailure(NativeLifecycleFault.FailAfterNativeCall);
+
+            Assert.That(() => Ros2cs.Init(), Throws.InstanceOf<RuntimeError>());
+            Assert.That(Ros2cs.GetWaitSetForTests(), Is.Null);
+            Assert.That(calls[2], Is.EqualTo(1));
+
+            Ros2cs.Init();
+            Assert.That(Ros2cs.Ok(), Is.True);
+            Assert.That(Ros2cs.TryShutdown(out _), Is.EqualTo(NativeReleaseResult.Succeeded));
+        }
+
+        [Test]
+        public void InitRollbackShutdownRejectionKeepsContextOwnedUntilShutdownResumes()
+        {
+            Ros2cs.Shutdown();
+            int[] calls = InstallWaitSetInitFailure(
+                NativeLifecycleFault.FailBeforeNativeCall,
+                NativeLifecycleCall.Shutdown,
+                NativeLifecycleFault.RejectBeforeNativeCall);
+
+            Exception error = Assert.Catch(() => Ros2cs.Init());
+            Assert.That(error, Is.InstanceOf<AggregateException>());
+            Assert.That(((AggregateException)error).InnerExceptions.Count, Is.GreaterThanOrEqualTo(2),
+                "the Init error and the rollback error are both kept");
+            Assert.That(Ros2cs.Ok(), Is.False);
+            Assert.That(calls[2], Is.Zero, "rcl_context_fini must not run before rcl_shutdown completed");
+            Assert.Throws<InvalidOperationException>(() => Ros2cs.Init(), "the context is still owned");
+
+            Assert.That(Ros2cs.TryShutdown(out Exception resumed), Is.EqualTo(NativeReleaseResult.Succeeded));
+            Assert.That(resumed, Is.Null);
+            Assert.That(calls[2], Is.EqualTo(1));
+
+            Ros2cs.Init();
+            Assert.That(Ros2cs.Ok(), Is.True);
+        }
+
+        [Test]
+        public void InitRollbackContextFiniRejectionKeepsContextOwnedUntilShutdownResumes()
+        {
+            Ros2cs.Shutdown();
+            int[] calls = InstallWaitSetInitFailure(
+                NativeLifecycleFault.FailBeforeNativeCall,
+                NativeLifecycleCall.ContextFini,
+                NativeLifecycleFault.RejectBeforeNativeCall);
+
+            Assert.That(() => Ros2cs.Init(), Throws.InstanceOf<AggregateException>());
+            Assert.That(Ros2cs.Ok(), Is.False);
+            Assert.Throws<InvalidOperationException>(() => Ros2cs.Init(), "the context is still owned");
+
+            Assert.That(Ros2cs.TryShutdown(out _), Is.EqualTo(NativeReleaseResult.Succeeded));
+            Assert.That(calls[1], Is.EqualTo(1), "rcl_shutdown completed in the rollback and is not repeated");
+            Assert.That(calls[2], Is.EqualTo(2));
+
+            Ros2cs.Init();
+            Assert.That(Ros2cs.Ok(), Is.True);
+        }
+
         [Test]
         public void NodeCleanupErrorIsTerminalStickyAndNeverRepeated()
         {

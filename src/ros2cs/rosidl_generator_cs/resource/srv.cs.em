@@ -6,6 +6,8 @@
 @#  - Added unmanaged function pointer annotations for generated delegates.
 @#  - Retained generated native library handles to keep delegates valid.
 @#  - Removed generated finalizers that called native message destroy functions during runtime teardown.
+@#  - Marshalled narrow strings as explicit UTF-8 and rejected null, NUL-containing, unencodable
+@#    and failed string assignments.
 @#
 @# Included from rosidl_generator_cs/resource/idl.cs.em
 @#
@@ -42,6 +44,11 @@ service_class_lower = convert_camel_case_to_lower_case_underscore(service_class)
 c_full_name = idl_type_to_c(message.structure.namespaced_type)
 internals_interface = "MessageInternals"
 parent_interface = "Message"
+has_narrow_string = False
+for member in message.structure.members:
+  if isinstance(member.type, AbstractString) or \
+     (isinstance(member.type, AbstractNestedType) and isinstance(member.type.value_type, AbstractString)):
+    has_narrow_string = True
 header_type = "std_msgs.msg.Header"
 for member in message.structure.members:
   if get_dotnet_type(member.type) == header_type:
@@ -65,6 +72,54 @@ public class @(message_class) : @(internals_interface), @(parent_interface)
 
   public bool IsDisposed { get { lock (mutex) { return disposed; } } }
   private bool disposed;
+
+@[if has_narrow_string]@
+  // Lenient on read: invalid UTF-8 from another node decodes to U+FFFD instead of failing the take.
+  private static string ReadUtf8String(IntPtr pointer)
+  {
+    if (pointer == IntPtr.Zero)
+    {
+      return "";
+    }
+
+    int length = 0;
+    while (Marshal.ReadByte(pointer, length) != 0)
+    {
+      ++length;
+    }
+
+    byte[] bytes = new byte[length];
+    if (length > 0)
+    {
+      Marshal.Copy(pointer, bytes, 0, length);
+    }
+    return System.Text.Encoding.UTF8.GetString(bytes);
+  }
+
+  // Strict on write: an unpaired UTF-16 surrogate throws instead of being replaced silently.
+  private static readonly System.Text.Encoding StrictUtf8 = new System.Text.UTF8Encoding(false, true);
+
+  // ROS 2 strings are NUL-terminated, so an embedded NUL would truncate the value; reject it instead.
+  private static byte[] EncodeUtf8(string value, string fieldName)
+  {
+    if (value.IndexOf('\0') >= 0)
+    {
+      throw new InvalidOperationException("String field " + fieldName + " contains a NUL character");
+    }
+
+    try
+    {
+      int byteCount = StrictUtf8.GetByteCount(value);
+      byte[] buffer = new byte[byteCount + 1];
+      StrictUtf8.GetBytes(value, 0, value.Length, buffer, 0);
+      return buffer;
+    }
+    catch (System.Text.EncoderFallbackException e)
+    {
+      throw new InvalidOperationException("String field " + fieldName + " is not valid UTF-16", e);
+    }
+  }
+@[end if]@
 
   // constant declarations
 @[for constant in message.constants]@
@@ -123,13 +178,24 @@ public class @(message_class) : @(internals_interface), @(parent_interface)
   private delegate void NativeWriteField@(get_field_name(member.type, member.name, message_class))Type(
     IntPtr messageHandle, @(get_dotnet_type(member.type)) value);
 
-@[  elif isinstance(member.type, AbstractGenericString)]@
+@[  elif isinstance(member.type, AbstractString)]@
   [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
   private delegate IntPtr NativeReadField@(get_field_name(member.type, member.name, message_class))Type(IntPtr messageHandle);
 
   [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-  private delegate void NativeWriteField@(get_field_name(member.type, member.name, message_class))Type(
-    IntPtr messageHandle, [MarshalAs (UnmanagedType.@(get_marshal_type(member.type)))] string value);
+  [return: MarshalAs(UnmanagedType.I1)]
+  private delegate bool NativeWriteField@(get_field_name(member.type, member.name, message_class))Type(
+    IntPtr messageHandle,
+    [MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.U1)] byte[] value);
+
+@[  elif isinstance(member.type, AbstractWString)]@
+  [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+  private delegate IntPtr NativeReadField@(get_field_name(member.type, member.name, message_class))Type(IntPtr messageHandle);
+
+  [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+  [return: MarshalAs(UnmanagedType.I1)]
+  private delegate bool NativeWriteField@(get_field_name(member.type, member.name, message_class))Type(
+    IntPtr messageHandle, [MarshalAs(UnmanagedType.LPWStr)] string value);
 
 @[  elif isinstance(member.type, AbstractNestedType)]@
 @[    if isinstance(member.type.value_type, BasicType)]@
@@ -151,8 +217,9 @@ public class @(message_class) : @(internals_interface), @(parent_interface)
     IntPtr messageHandle);
 
   [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+  [return: MarshalAs(UnmanagedType.I1)]
   internal delegate bool NativeWriteField@(get_field_name(member.type, member.name, message_class))Type(
-      [MarshalAs (UnmanagedType.LPStr)] string value,
+      [MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.U1)] byte[] value,
       int index,
       IntPtr messageHandle);
 @[    elif isinstance(member.type.value_type, AbstractWString)]@
@@ -162,8 +229,9 @@ public class @(message_class) : @(internals_interface), @(parent_interface)
     IntPtr messageHandle);
 
   [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+  [return: MarshalAs(UnmanagedType.I1)]
   internal delegate bool NativeWriteField@(get_field_name(member.type, member.name, message_class))Type(
-      [MarshalAs (UnmanagedType.LPWStr)] string value,
+      [MarshalAs(UnmanagedType.LPWStr)] string value,
       int index,
       IntPtr messageHandle);
 
@@ -436,6 +504,12 @@ public class @(message_class) : @(internals_interface), @(parent_interface)
     @(get_field_name(member.type, member.name, message_class)) = System.Array.Empty<@(get_dotnet_type(member.type.value_type))>();
 @[  elif isinstance(member.type, Array)]@
     @(get_field_name(member.type, member.name, message_class)) = new @(get_dotnet_type(member.type.value_type))[@(member.type.size)];
+@[    if isinstance(member.type.value_type, (AbstractString, AbstractWString))]@
+    for (int i = 0; i < @(member.type.size); ++i)
+    {
+      @(get_field_name(member.type, member.name, message_class))[i] = "";
+    }
+@[    end if]@
 @[  end if]@
 @[end for]@
   }
@@ -483,7 +557,7 @@ public class @(message_class) : @(internals_interface), @(parent_interface)
 @[  elif isinstance(member.type, AbstractString)]@
     {
       IntPtr pStr = native_read_field_@(member.name)(handle);
-      @(get_field_name(member.type, member.name, message_class)) = Marshal.PtrToStringAnsi(pStr) ?? "";
+      @(get_field_name(member.type, member.name, message_class)) = ReadUtf8String(pStr);
     }
 @[  elif isinstance(member.type, AbstractWString)]@
     {
@@ -581,7 +655,7 @@ public class @(message_class) : @(internals_interface), @(parent_interface)
         }
         @(get_field_name(member.type, member.name, message_class))[i].ReadNativeMessage(native_get_nested_message_handle_@(member.name)(handle, i));
 @[    elif isinstance(member.type.value_type, AbstractString)]@
-        @(get_field_name(member.type, member.name, message_class))[i] = Marshal.PtrToStringAnsi(native_read_field_@(member.name)(i, handle)) ?? "";
+        @(get_field_name(member.type, member.name, message_class))[i] = ReadUtf8String(native_read_field_@(member.name)(i, handle));
 @[    elif isinstance(member.type.value_type, AbstractWString)]@
         @(get_field_name(member.type, member.name, message_class))[i] = Marshal.PtrToStringUni(native_read_field_@(member.name)(i, handle)) ?? "";
 @[    end if]@
@@ -613,8 +687,30 @@ public class @(message_class) : @(internals_interface), @(parent_interface)
         throw new System.InvalidOperationException("Invalid handle for writing");
       }
 @[for member in message.structure.members]@
-@[  if isinstance(member.type, (BasicType, AbstractGenericString))]@
+@[  if isinstance(member.type, BasicType)]@
     native_write_field_@(member.name)(handle, @(get_field_name(member.type, member.name, message_class)));
+@[  elif isinstance(member.type, AbstractString)]@
+    if (@(get_field_name(member.type, member.name, message_class)) == null)
+    {
+      throw new InvalidOperationException("String field @(member.name) cannot be null");
+    }
+    if (!native_write_field_@(member.name)(handle, EncodeUtf8(@(get_field_name(member.type, member.name, message_class)), "@(member.name)")))
+    {
+      throw new InvalidOperationException("Failed to write string field @(member.name)");
+    }
+@[  elif isinstance(member.type, AbstractWString)]@
+    if (@(get_field_name(member.type, member.name, message_class)) == null)
+    {
+      throw new InvalidOperationException("String field @(member.name) cannot be null");
+    }
+    if (@(get_field_name(member.type, member.name, message_class)).IndexOf('\0') >= 0)
+    {
+      throw new InvalidOperationException("String field @(member.name) contains a NUL character");
+    }
+    if (!native_write_field_@(member.name)(handle, @(get_field_name(member.type, member.name, message_class))))
+    {
+      throw new InvalidOperationException("Failed to write string field @(member.name)");
+    }
 @[  elif isinstance(member.type, (NamedType, NamespacedType))]@
     @(get_field_name(member.type, member.name, message_class)).WriteNativeMessage(native_get_nested_message_handle_@(member.name)(handle));
 @[  elif isinstance(member.type, AbstractNestedType) and isinstance(member.type.value_type, BasicType)]@
@@ -645,9 +741,27 @@ public class @(message_class) : @(internals_interface), @(parent_interface)
         IntPtr innerHandle = native_get_nested_message_handle_@(member.name)(handle, i);
         @(get_field_name(member.type, member.name, message_class))[i].WriteNativeMessage(innerHandle);
 @[    elif isinstance(member.type.value_type, AbstractString)]@
-        native_write_field_@(member.name)(@(get_field_name(member.type, member.name, message_class))[i], i, handle);
+        if (@(get_field_name(member.type, member.name, message_class))[i] == null)
+        {
+          throw new InvalidOperationException("String field @(member.name)[" + i + "] cannot be null");
+        }
+        if (!native_write_field_@(member.name)(EncodeUtf8(@(get_field_name(member.type, member.name, message_class))[i], "@(member.name)[" + i + "]"), i, handle))
+        {
+          throw new InvalidOperationException("Failed to write string field @(member.name)[" + i + "]");
+        }
 @[    elif isinstance(member.type.value_type, AbstractWString)]@
-        native_write_field_@(member.name)(@(get_field_name(member.type, member.name, message_class))[i], i, handle);
+        if (@(get_field_name(member.type, member.name, message_class))[i] == null)
+        {
+          throw new InvalidOperationException("String field @(member.name)[" + i + "] cannot be null");
+        }
+        if (@(get_field_name(member.type, member.name, message_class))[i].IndexOf('\0') >= 0)
+        {
+          throw new InvalidOperationException("String field @(member.name)[" + i + "] contains a NUL character");
+        }
+        if (!native_write_field_@(member.name)(@(get_field_name(member.type, member.name, message_class))[i], i, handle))
+        {
+          throw new InvalidOperationException("Failed to write string field @(member.name)[" + i + "]");
+        }
 @[    end if]@
       }
     }

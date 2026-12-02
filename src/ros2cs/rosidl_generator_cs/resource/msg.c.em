@@ -4,6 +4,7 @@
 @#
 @# Modifications by Jianbin Liu:
 @#  - Audited generated message struct C template metadata for Jazzy generator maintenance.
+@#  - Returned string assignment results so managed writes can reject null or failed assignments.
 @#######################################################################
 @#######################################################################
 @# EmPy template for generating <msg>_s.c files
@@ -91,17 +92,18 @@ ROSIDL_GENERATOR_C_EXPORT
 @[for member in message.structure.members]@
 @[  if isinstance(member.type, BasicType) or isinstance(member.type, AbstractGenericString)]@
 ROSIDL_GENERATOR_C_EXPORT
-void @(msg_typename)_native_write_field_@(member.name)(void *message_handle, @(get_c_type(member.type)) value)
+bool @(msg_typename)_native_write_field_@(member.name)(void *message_handle, @(get_c_type(member.type)) value)
 {
   @(msg_typename) *ros_message = (@(msg_typename) *)message_handle;
 @[    if  isinstance(member.type, AbstractString)]@
-  rosidl_runtime_c__String__assign(
+  return rosidl_runtime_c__String__assign(
     &ros_message->@(member.name), value);
 @[    elif isinstance(member.type, AbstractWString)]@
-  rosidl_runtime_c__U16String__assign(
+  return rosidl_runtime_c__U16String__assign(
     &ros_message->@(member.name), value);
 @[    else]@
   ros_message->@(member.name) = value;
+  return true;
 @[    end if]@
 }
 @[  end if]@
@@ -188,21 +190,20 @@ bool @(msg_typename)_native_write_field_@(member.name)(@(get_c_type(member.type.
   if (index < 0 || index >= @(member.type.size))
       return false;
 @[      if isinstance(member.type.value_type, AbstractString)]@
-  rosidl_runtime_c__String__assign(&ros_message->@(member.name)[index], value);
+  return rosidl_runtime_c__String__assign(&ros_message->@(member.name)[index], value);
 @[      elif isinstance(member.type.value_type, AbstractWString)]@
-  rosidl_runtime_c__U16String__assign(&ros_message->@(member.name)[index], value);
+  return rosidl_runtime_c__U16String__assign(&ros_message->@(member.name)[index], value);
 @[      end if]@
 @[    elif isinstance(member.type, AbstractSequence)]@
   // Sequence element writes require @(msg_typename)_native_init_sequence_@(member.name) to run first.
   if (index < 0 || (size_t)index >= ros_message->@(member.name).size)
       return false;
 @[      if isinstance(member.type.value_type, AbstractString)]@
-  rosidl_runtime_c__String__assign(&ros_message->@(member.name).data[index], value);
+  return rosidl_runtime_c__String__assign(&ros_message->@(member.name).data[index], value);
 @[      elif isinstance(member.type.value_type, AbstractWString)]@
-  rosidl_runtime_c__U16String__assign(&ros_message->@(member.name).data[index], value);
+  return rosidl_runtime_c__U16String__assign(&ros_message->@(member.name).data[index], value);
 @[      end if]@
 @[    end if]@
-  return true;
 }
 @[  end if]@
 @[end for]@

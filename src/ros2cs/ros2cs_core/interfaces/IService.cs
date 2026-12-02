@@ -29,11 +29,12 @@ namespace ROS2
     /// </summary>
     /// <remarks>
     /// Invokes the callback if a request is successfully taken. The request wrapper passed to the
-    /// callback is owned by ros2cs and is disposed after the response path finishes. The response
-    /// returned by the callback is disposed after it is copied into native memory, unless it is the
-    /// same object as the request wrapper, which is already disposed once as the request. If the
-    /// callback throws, ros2cs logs the exception and sends a default response so matching clients
-    /// do not remain pending indefinitely.
+    /// callback is owned by ros2cs and is disposed after the response path finishes. Return a fresh
+    /// response for each request. Ros2cs disposes the response after it is copied into native
+    /// memory, unless it is the same object as the request wrapper, which is already disposed once
+    /// as the request. If the callback throws, or the returned response is null or cannot be written
+    /// to native memory (for example a null string field), ros2cs logs the error and sends a new
+    /// default response so matching clients do not remain pending indefinitely.
     /// Implementations must check disposed state and <see cref="Ros2cs.Ok"/> under their own mutex
     /// before any native take call because shutdown can invalidate a spin snapshot before callbacks run.
     /// </remarks>

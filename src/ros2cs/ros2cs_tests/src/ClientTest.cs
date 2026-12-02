@@ -17,6 +17,10 @@
 // - Added disposed client availability coverage.
 // - Added synchronous call reentry guard coverage.
 // - Added explicit service QoS client-call coverage.
+// - Added non-ASCII string client/service round-trip coverage.
+// - Added coverage that a response unmarshal failure faults the pending call.
+// - Added coverage that an unwritable service response still completes the client call.
+// - Added coverage that service response write failures are logged outside the service mutex.
 
 using System;
 using System.Linq;
@@ -137,6 +141,102 @@ namespace ROS2.Test
         }
 
         [Test]
+        public void ClientServiceRoundTripPreservesNonAsciiStrings()
+        {
+            const string serviceName = "utf8_string_service";
+            using var service = Node.CreateService<test_msgs.srv.BasicTypes_Request, test_msgs.srv.BasicTypes_Response>(
+                serviceName,
+                request =>
+                {
+                    var response = new test_msgs.srv.BasicTypes_Response();
+                    response.String_value = request.String_value;
+                    return response;
+                });
+            using var client = Node.CreateClient<test_msgs.srv.BasicTypes_Request, test_msgs.srv.BasicTypes_Response>(
+                serviceName);
+            using var request = new test_msgs.srv.BasicTypes_Request();
+            request.String_value = MessagesTest.NonAsciiText;
+
+            Task<test_msgs.srv.BasicTypes_Response> responseTask = client.CallAsync(request);
+            SpinUntil(() => responseTask.IsCompleted, "Timed out waiting for the string service response.");
+            using test_msgs.srv.BasicTypes_Response result = responseTask.Result;
+
+            Assert.That(result.String_value, Is.EqualTo(MessagesTest.NonAsciiText));
+        }
+
+        [Test]
+        public void ClientServiceRoundTripWithInvalidResponseStringCompletesWithDefaultResponse()
+        {
+            const string serviceName = "invalid_string_response_service";
+            bool returnNullResponse = false;
+            using var service = Node.CreateService<test_msgs.srv.BasicTypes_Request, test_msgs.srv.BasicTypes_Response>(
+                serviceName,
+                request =>
+                {
+                    if (returnNullResponse)
+                    {
+                        return null;
+                    }
+                    var response = new test_msgs.srv.BasicTypes_Response();
+                    response.Int32_value = 7;
+                    response.String_value = null;
+                    return response;
+                });
+            using var client = Node.CreateClient<test_msgs.srv.BasicTypes_Request, test_msgs.srv.BasicTypes_Response>(
+                serviceName);
+
+            foreach (bool nullResponse in new[] { false, true })
+            {
+                returnNullResponse = nullResponse;
+                using var request = new test_msgs.srv.BasicTypes_Request();
+                Task<test_msgs.srv.BasicTypes_Response> responseTask = client.CallAsync(request);
+                SpinUntil(() => responseTask.IsCompleted, "The client did not receive a response to an unwritable one.");
+                Assert.That(responseTask.IsFaulted, Is.False, responseTask.Exception?.ToString());
+                using test_msgs.srv.BasicTypes_Response result = responseTask.Result;
+
+                Assert.That(result.String_value, Is.EqualTo(""), "a default response is sent instead");
+                Assert.That(result.Int32_value, Is.Zero);
+            }
+        }
+
+        [Test]
+        public void ServiceResponseWriteFailureLogsOutsideServiceMutex()
+        {
+            const string serviceName = "unwritable_response_logging_service";
+            using var service = Node.CreateService<test_msgs.srv.BasicTypes_Request, test_msgs.srv.BasicTypes_Response>(
+                serviceName,
+                request => new test_msgs.srv.BasicTypes_Response { String_value = null });
+            using var client = Node.CreateClient<test_msgs.srv.BasicTypes_Request, test_msgs.srv.BasicTypes_Response>(
+                serviceName);
+            LogLevel previousLevel = Ros2csLogger.LogLevel;
+            int errorLogs = 0;
+            bool loggedUnderServiceMutex = false;
+            try
+            {
+                Ros2csLogger.LogLevel = LogLevel.ERROR;
+                Ros2csLogger.SetCallback(LogLevel.ERROR, _ =>
+                {
+                    errorLogs++;
+                    loggedUnderServiceMutex |= Monitor.IsEntered(service.Mutex);
+                });
+
+                using var request = new test_msgs.srv.BasicTypes_Request();
+                Task<test_msgs.srv.BasicTypes_Response> responseTask = client.CallAsync(request);
+                SpinUntil(() => responseTask.IsCompleted, "The client did not receive a response to an unwritable one.");
+                Assert.That(responseTask.IsFaulted, Is.False, responseTask.Exception?.ToString());
+                responseTask.Result.Dispose();
+            }
+            finally
+            {
+                Ros2csLogger.SetCallback(LogLevel.ERROR, null);
+                Ros2csLogger.LogLevel = previousLevel;
+            }
+
+            Assert.That(errorLogs, Is.EqualTo(1), "the write failure is logged once");
+            Assert.That(loggedUnderServiceMutex, Is.False, "logger callbacks run after the service mutex is released");
+        }
+
+        [Test]
         public void ReadyOnlyDispatchSkipsIdleClientAndServiceTake()
         {
             Assume.That(Ros2cs.ActiveSpinModeForTests, Is.EqualTo("wait-set"));
@@ -197,6 +297,23 @@ namespace ROS2.Test
             var task = Client.CallAsync(CreateRequest(42, 3));
             SpinUntil(() => task.IsCompleted, "Timed out waiting for service response.");
             Assert.That(task.Result.Sum, Is.EqualTo(45));
+        }
+
+        [Test]
+        public void ClientResponseUnmarshalFailureFaultsPendingTask()
+        {
+            Task<AddTwoInts_Response> pendingTask = Client.CallAsync(CreateRequest(42, 3));
+            long sequence = Client.PendingRequests.Keys.Single();
+            MethodInfo processResponse = typeof(Client<AddTwoInts_Request, AddTwoInts_Response>)
+                .GetMethod("ProcessResponse", BindingFlags.Instance | BindingFlags.NonPublic);
+            var response = new ThrowingResponseMessage(false);
+
+            bool processed = (bool)processResponse.Invoke(Client, new object[] { sequence, response });
+
+            Assert.That(processed, Is.False);
+            Assert.That(pendingTask.IsFaulted, Is.True);
+            Assert.That(pendingTask.Exception.InnerExceptions.Single().Message, Is.EqualTo("response unmarshal failed"));
+            response.Dispose();
         }
 
         [Test]
@@ -447,6 +564,13 @@ namespace ROS2.Test
 
         private sealed class ThrowingResponseMessage : Message, MessageInternals
         {
+            private readonly bool throwOnDispose;
+
+            public ThrowingResponseMessage(bool throwOnDispose = true)
+            {
+                this.throwOnDispose = throwOnDispose;
+            }
+
             public IntPtr Handle { get { return IntPtr.Zero; } }
             public IntPtr TypeSupportHandle { get { return IntPtr.Zero; } }
             public bool IsDisposed { get; private set; }
@@ -454,6 +578,7 @@ namespace ROS2.Test
 
             public void ReadNativeMessage()
             {
+                throw new InvalidOperationException("response unmarshal failed");
             }
 
             public void WriteNativeMessage()
@@ -464,7 +589,10 @@ namespace ROS2.Test
             {
                 DisposeCalls++;
                 IsDisposed = true;
-                throw new InvalidOperationException("response scratch disposal failed");
+                if (throwOnDispose)
+                {
+                    throw new InvalidOperationException("response scratch disposal failed");
+                }
             }
         }
     }

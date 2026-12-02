@@ -65,6 +65,15 @@ INode node = Ros2cs.CreateNode(
 This is a ROS-visible tradeoff and should not be used as an implicit default for
 R2FU or generated-message workflows.
 
+## Service Ownership
+
+Service callbacks receive a request wrapper owned by ros2cs. The wrapper is disposed after the
+request has been processed. A callback should create and return a fresh response for each request.
+Ros2cs disposes the returned response after copying it into native memory. When a callback throws,
+or returns a response that is null or cannot be written (for example a null string field), ros2cs
+logs the error and sends a default response so the matching client task can complete. A client
+cannot tell this default response from a real one.
+
 ## Native Release Contract
 
 `Node.IsDisposed` means the managed node no longer owns native resources. It

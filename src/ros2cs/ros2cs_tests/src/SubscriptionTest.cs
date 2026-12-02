@@ -17,6 +17,7 @@
 // Modifications by Jianbin Liu:
 // - Added coverage that spin processing continues after one subscription callback throws.
 // - Added QoS reliability compatibility coverage.
+// - Added non-ASCII string publish/subscribe and null string publish coverage.
 
 using NUnit.Framework;
 using System;
@@ -397,6 +398,60 @@ namespace ROS2.Test
             Ros2cs.SpinOnce(node, SpinOnceTimeoutSeconds);
 
             Assert.That(messageData, Is.EqualTo(42));
+        }
+
+        [Test]
+        public void SubscriptionReceivesNonAsciiStringUnchanged()
+        {
+            const string topic = "subscription_utf8_string_topic";
+            using var stringPublisher = node.CreatePublisher<std_msgs.msg.String>(topic);
+            string received = null;
+            node.CreateSubscription<std_msgs.msg.String>(topic, msg => { received = msg.Data; });
+            Assert.That(SpinWait.SpinUntil(
+                () => stringPublisher.GetSubscriptionCountForTests() > 0,
+                EndpointDiscoveryTimeout), Is.True, "DDS publisher did not match the string subscription");
+
+            using var message = new std_msgs.msg.String();
+            message.Data = MessagesTest.NonAsciiText;
+            stringPublisher.Publish(message);
+
+            Assert.That(SpinWait.SpinUntil(() =>
+            {
+                Ros2cs.SpinOnce(node, SpinOnceTimeoutSeconds);
+                return received != null;
+            }, EndpointDiscoveryTimeout), Is.True, "String message was not received");
+            Assert.That(received, Is.EqualTo(MessagesTest.NonAsciiText));
+        }
+
+        [Test]
+        public void PublishRejectsNullStringWithoutRepublishingPreviousValue()
+        {
+            const string topic = "subscription_null_string_topic";
+            using var stringPublisher = node.CreatePublisher<std_msgs.msg.String>(topic);
+            var received = new List<string>();
+            node.CreateSubscription<std_msgs.msg.String>(topic, msg => { received.Add(msg.Data); });
+            Assert.That(SpinWait.SpinUntil(
+                () => stringPublisher.GetSubscriptionCountForTests() > 0,
+                EndpointDiscoveryTimeout), Is.True, "DDS publisher did not match the string subscription");
+
+            using var message = new std_msgs.msg.String();
+            message.Data = "previous";
+            stringPublisher.Publish(message);
+            Assert.That(SpinWait.SpinUntil(() =>
+            {
+                Ros2cs.SpinOnce(node, SpinOnceTimeoutSeconds);
+                return received.Count == 1;
+            }, EndpointDiscoveryTimeout), Is.True, "First string message was not received");
+
+            message.Data = null;
+            var exception = Assert.Throws<InvalidOperationException>(() => stringPublisher.Publish(message));
+            Assert.That(exception.Message, Does.Contain("data"));
+
+            for (int i = 0; i < DefaultQosDrainSpins; i++)
+            {
+                Ros2cs.SpinOnce(node, SpinOnceTimeoutSeconds);
+            }
+            Assert.That(received, Is.EqualTo(new[] { "previous" }));
         }
 
         [Test]
