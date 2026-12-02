@@ -9,7 +9,7 @@ Ros2cs
 > - Declared the JianbinLiu-CFLab `main` branch as the maintained integration line.
 > - Updated tests/examples target framework references to .NET 10.
 > - Documented the supported ROS 2 Lyrical Windows runtime and artifact line.
-> - Documented the Humble and Jazzy Linux CI matrix.
+> - Documented the Humble, Jazzy and Lyrical Linux CI matrix.
 
 A C# .NET library for ROS2, including C# implementation of rcl APIs, message generation, tests and examples.
 
@@ -63,11 +63,16 @@ Verified in the current local validation:
 
 Verified in the current CI validation:
 
-- Ubuntu 24.04 GitHub Actions runner with the `ros:humble` and `ros:jazzy`
-  container images.
-- `colcon build --packages-up-to ros2cs_tests` and `colcon test` for the Humble
-  and Jazzy source workspaces, with the test gate rejecting zero executed test
-  cases.
+- Ubuntu 24.04 GitHub Actions runner with the official `ros:humble`,
+  `ros:jazzy` and `ros:lyrical` container images.
+- `colcon build` of ros2cs tests, examples and spin benchmarks, and
+  `colcon test`, for the Humble, Jazzy and Lyrical source workspaces, with the
+  test gate rejecting zero executed test cases.
+- Service/client example smoke on all three distributions.
+- Spin benchmark smoke: wait-set and direct modes on Humble and Jazzy; direct
+  mode only on Lyrical, which uses the direct spin fallback by default.
+  Lyrical Linux CI does not validate the Lyrical wait-set path or Unity Player
+  artifacts.
 
 Not yet verified in the current maintenance round:
 
@@ -87,8 +92,8 @@ Historical/project OS targets:
 - Windows 11 (powershell)
 
 > The current Humble, Jazzy and Lyrical Windows validation evidence is Windows 10
-> LTSC locally. Linux CI covers Humble (`ros:humble` container) and Jazzy
-> (`ros:jazzy` container); there is no Lyrical Linux CI. Treat Windows 11, Ubuntu
+> LTSC locally. Linux CI covers Humble, Jazzy and Lyrical (official `ros:<distro>`
+> containers; Lyrical in direct spin mode only). Treat Windows 11, Ubuntu
 > 20.04/22.04, native/non-container Ubuntu 24.04, and non-FastRTPS RMW entries
 > as expected or legacy targets until they have fresh build/test evidence.
 
