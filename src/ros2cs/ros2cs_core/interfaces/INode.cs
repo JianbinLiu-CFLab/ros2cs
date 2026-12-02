@@ -76,7 +76,12 @@ namespace ROS2
     bool RemoveClient(IClientBase client);
 
     /// <summary> Create a service for this node for a given topic, callback, qos and message type </summary>
-    /// <remarks> Can only be called in an initialized Ros2cs state. </remarks>
+    /// <remarks>
+    /// Can only be called in an initialized Ros2cs state. The callback receives a ros2cs-owned
+    /// request wrapper that is disposed after processing. Return a fresh response for each call.
+    /// Ros2cs disposes the returned response after sending it, and sends a default response when
+    /// the callback throws.
+    /// </remarks>
     /// <param name="topic"> Topic to service to. Naming restrictions of ros2 apply and violation results in an exception </param>
     /// <param name="callback"> Action to be called when message is received (through Spin or SpinOnce). The message passed to this callback is owned and disposed by ros2cs. Provide a lambda or a method </param>
     /// <param name="qos"> Quality of Service settings. Not passing this parameter will result in default settings. The profile is copied during creation; later profile mutations do not affect this service. </param>

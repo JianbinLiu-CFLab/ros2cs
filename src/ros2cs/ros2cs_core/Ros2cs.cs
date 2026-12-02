@@ -24,6 +24,7 @@
 // - Added TryShutdown/TryRemoveNode release outcomes; a retryable shutdown failure keeps the context
 //   owned so the next Shutdown resumes it, and Init is rejected until then.
 // - Kept uncertain rcl_shutdown errors in the shutdown result and ignored same-thread reentry.
+// - Rolled back the context when wait-set initialization fails.
 
 using System;
 using System.Linq;
@@ -170,7 +171,37 @@ namespace ROS2
           default_allocator = NativeRcl.rcutils_get_default_allocator();
           global_context = NativeRcl.rcl_get_zero_initialized_context();
           Utils.CheckReturnEnum(NativeRclInterface.rclcs_init(ref global_context, default_allocator));
-          WaitSet = new WaitSet(ref global_context, default_allocator);
+          try
+          {
+            WaitSet = new WaitSet(ref global_context, default_allocator);
+          }
+          catch (Exception waitSetError)
+          {
+            List<Exception> cleanupErrors = new List<Exception> { waitSetError };
+            int shutdownRet = NativeLifecycleFaultInjection.Invoke(
+              NativeLifecycleCall.Shutdown,
+              null,
+              () => NativeRcl.rcl_shutdown(ref global_context));
+            if (shutdownRet != (int)RCLReturnEnum.RCL_RET_OK &&
+                shutdownRet != (int)RCLReturnEnum.RCL_RET_ALREADY_SHUTDOWN)
+            {
+              cleanupErrors.Add(Utils.CreateRclException(shutdownRet, Utils.PopRclErrorString()));
+            }
+
+            int contextFiniRet = NativeLifecycleFaultInjection.Invoke(
+              NativeLifecycleCall.ContextFini,
+              null,
+              () => NativeRcl.rcl_context_fini(ref global_context));
+            if (contextFiniRet != (int)RCLReturnEnum.RCL_RET_OK)
+            {
+              cleanupErrors.Add(Utils.CreateRclException(contextFiniRet, Utils.PopRclErrorString()));
+            }
+
+            WaitSet = null;
+            global_context = NativeRcl.rcl_get_zero_initialized_context();
+            contextFinalized = true;
+            throw new AggregateException(cleanupErrors);
+          }
           useDirectSpinFallback = ResolveDirectSpinFallback(out directSpinFallbackReason);
           directSpinFallbackLogged = 0;
           initialized = true;

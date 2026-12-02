@@ -70,16 +70,34 @@ namespace ROS2
     internal WaitSet(ref rcl_context_t context, rcl_allocator_t allocator)
     {
       Handle = NativeRcl.rcl_get_zero_initialized_wait_set();
-      Utils.CheckReturnEnum(NativeRcl.rcl_wait_set_init(
-        ref Handle,
-        (UIntPtr)0, // subscriptions: resized before first spin
-        (UIntPtr)0, // guard conditions: ros2cs does not register guard conditions
-        (UIntPtr)0, // timers: ros2cs does not expose timers
-        (UIntPtr)0, // clients: resized before first spin
-        (UIntPtr)0, // services: resized before first spin
-        (UIntPtr)0, // events: ros2cs does not register events
-        ref context,
-        allocator));
+      NativeLifecycleFault fault = NativeLifecycleFaultInjection.Decide(NativeLifecycleCall.WaitSetInit, null);
+      int ret;
+      if (fault == NativeLifecycleFault.RejectBeforeNativeCall)
+      {
+        ret = (int)RCLReturnEnum.RCL_RET_INVALID_ARGUMENT;
+      }
+      else if (fault == NativeLifecycleFault.FailBeforeNativeCall)
+      {
+        ret = (int)RCLReturnEnum.RCL_RET_ERROR;
+      }
+      else
+      {
+        ret = NativeRcl.rcl_wait_set_init(
+          ref Handle,
+          (UIntPtr)0, // subscriptions: resized before first spin
+          (UIntPtr)0, // guard conditions: ros2cs does not register guard conditions
+          (UIntPtr)0, // timers: ros2cs does not expose timers
+          (UIntPtr)0, // clients: resized before first spin
+          (UIntPtr)0, // services: resized before first spin
+          (UIntPtr)0, // events: ros2cs does not register events
+          ref context,
+          allocator);
+        if (fault == NativeLifecycleFault.FailAfterNativeCall)
+        {
+          ret = (int)RCLReturnEnum.RCL_RET_ERROR;
+        }
+      }
+      Utils.CheckReturnEnum(ret);
     }
 
     ~WaitSet()

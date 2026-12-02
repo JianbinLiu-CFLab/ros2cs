@@ -403,9 +403,17 @@ namespace ROS2
       }
       if (exists)
       {
-        msg.ReadNativeMessage();
-        source.Item1.SetResult((O)msg);
-        return true;
+        try
+        {
+          msg.ReadNativeMessage();
+          source.Item1.SetResult((O)msg);
+          return true;
+        }
+        catch (Exception error)
+        {
+          source.Item1.TrySetException(error);
+          return false;
+        }
       }
       else
       {

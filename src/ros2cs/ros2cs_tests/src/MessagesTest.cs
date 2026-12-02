@@ -18,11 +18,14 @@
 // - Added native roundtrip coverage for int8 sequences.
 // - Added generated message finalizer policy coverage.
 // - Expanded finalizer policy coverage across loaded generated message types.
+// - Added UTF-8 native string encoding and null string field coverage.
 
 using System;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
 using NUnit.Framework;
 
 namespace ROS2.Test
@@ -462,6 +465,121 @@ namespace ROS2.Test
 
             Assert.That(getUnboundedOfUnbounded[0].String_values[0], Is.EqualTo("hello"));
             Assert.That(getUnboundedOfUnbounded[0].String_values[1], Is.EqualTo("world"));
+        }
+
+        // Contains Latin-1, CJK and a non-BMP character, so no legacy ANSI code page can represent all of it.
+        internal const string NonAsciiText = "äöü 中文 \U0001F680";
+
+        [DllImport("rosidl_runtime_c", CallingConvention = CallingConvention.Cdecl)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        private static extern bool rosidl_runtime_c__String__assign(IntPtr str, byte[] value);
+
+        // rosidl_runtime_c__String layout: char *data; size_t size; size_t capacity.
+        private static byte[] ReadNativeStringBytes(IntPtr nativeString)
+        {
+            IntPtr data = Marshal.ReadIntPtr(nativeString);
+            long size = Marshal.ReadIntPtr(nativeString, IntPtr.Size).ToInt64();
+            byte[] bytes = new byte[size];
+            if (size > 0)
+            {
+                Marshal.Copy(data, bytes, 0, (int)size);
+            }
+            return bytes;
+        }
+
+        private static byte[] NulTerminatedUtf8(string value)
+        {
+            byte[] encoded = Encoding.UTF8.GetBytes(value);
+            byte[] terminated = new byte[encoded.Length + 1];
+            Array.Copy(encoded, terminated, encoded.Length);
+            return terminated;
+        }
+
+        /// <summary>ROS 2 strings are UTF-8 on the wire; native storage must hold UTF-8 bytes on every runtime.</summary>
+        [Test]
+        public void NativeStringWriteStoresUtf8Bytes()
+        {
+            using var msg = new std_msgs.msg.String();
+            msg.Data = NonAsciiText;
+
+            msg.WriteNativeMessage();
+
+            // std_msgs__msg__String starts with its rosidl_runtime_c__String data member.
+            Assert.That(ReadNativeStringBytes(msg.Handle), Is.EqualTo(Encoding.UTF8.GetBytes(NonAsciiText)));
+        }
+
+        /// <summary>UTF-8 bytes written by native code must decode to the same managed text.</summary>
+        [Test]
+        public void NativeStringReadDecodesUtf8Bytes()
+        {
+            using var msg = new std_msgs.msg.String();
+            Assert.That(rosidl_runtime_c__String__assign(msg.Handle, NulTerminatedUtf8(NonAsciiText)), Is.True);
+
+            msg.ReadNativeMessage();
+
+            Assert.That(msg.Data, Is.EqualTo(NonAsciiText));
+        }
+
+        /// <summary>Scalar, fixed-array and sequence string fields must round-trip non-ASCII text.</summary>
+        [Test]
+        public void NativeRoundtripPreservesNonAsciiStringFields()
+        {
+            using var strings = new test_msgs.msg.Strings();
+            using var sequences = new test_msgs.msg.UnboundedSequences();
+            strings.String_value = NonAsciiText;
+            sequences.String_values = new[] { NonAsciiText, "", "ascii" };
+
+            strings.WriteNativeMessage();
+            sequences.WriteNativeMessage();
+            strings.String_value = "";
+            sequences.String_values = Array.Empty<string>();
+            strings.ReadNativeMessage();
+            sequences.ReadNativeMessage();
+
+            Assert.That(strings.String_value, Is.EqualTo(NonAsciiText));
+            Assert.That(sequences.String_values, Is.EqualTo(new[] { NonAsciiText, "", "ascii" }));
+        }
+
+        /// <summary>A null scalar string must fail the write instead of leaving the previous native value in place.</summary>
+        [Test]
+        public void NativeWriteRejectsNullScalarString()
+        {
+            using var msg = new std_msgs.msg.String();
+            msg.Data = "previous";
+            msg.WriteNativeMessage();
+            msg.Data = null;
+
+            var exception = Assert.Throws<InvalidOperationException>(() => msg.WriteNativeMessage());
+
+            Assert.That(exception.Message, Does.Contain("data"));
+        }
+
+        /// <summary>A null sequence or array string element must fail the write and name the field.</summary>
+        [Test]
+        public void NativeWriteRejectsNullStringElements()
+        {
+            using var sequences = new test_msgs.msg.UnboundedSequences();
+            using var arrays = new test_msgs.msg.Arrays();
+            sequences.String_values = new[] { "first", null };
+            arrays.String_values[1] = null;
+
+            var sequenceException = Assert.Throws<InvalidOperationException>(() => sequences.WriteNativeMessage());
+            var arrayException = Assert.Throws<InvalidOperationException>(() => arrays.WriteNativeMessage());
+
+            Assert.That(sequenceException.Message, Does.Contain("string_values"));
+            Assert.That(arrayException.Message, Does.Contain("string_values"));
+        }
+
+        /// <summary>A null wide string must fail the write like a null narrow string.</summary>
+        [Test]
+        public void NativeWriteRejectsNullWString()
+        {
+            using var msg = new test_msgs.msg.WStrings();
+            msg.Wstring_value = null;
+
+            var exception = Assert.Throws<InvalidOperationException>(() => msg.WriteNativeMessage());
+
+            Assert.That(exception.Message, Does.Contain("wstring_value"));
         }
     }
 }

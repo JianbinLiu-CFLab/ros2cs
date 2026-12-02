@@ -8,6 +8,10 @@
 # Use ros2_jazzy.repos for the active maintenance line.
 
 repositories:
+  ros2/rosidl_python:
+    type: git
+    url: https://github.com/JianbinLiu-CFLab/rosidl_python.git
+    version: 3971c5f59606fa33097f0ad9c36b6438dbb0b523
   ros2/rosidl_defaults:
     type: git
     url: https://github.com/ros2/rosidl_defaults.git

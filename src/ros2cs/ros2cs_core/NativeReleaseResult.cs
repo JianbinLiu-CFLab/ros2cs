@@ -52,7 +52,8 @@ namespace ROS2
   {
     NodeFini,
     Shutdown,
-    ContextFini
+    ContextFini,
+    WaitSetInit
   }
 
   /// <summary>How an injected fault relates to the real native call.</summary>
@@ -78,11 +79,17 @@ namespace ROS2
     /// <summary>Receives the call and its owner (a <see cref="Node"/>, or null for the global context).</summary>
     internal static Func<NativeLifecycleCall, object, NativeLifecycleFault> Hook;
 
+    /// <summary>Return the injected fault for a native lifecycle call.</summary>
+    internal static NativeLifecycleFault Decide(NativeLifecycleCall call, object owner)
+    {
+      Func<NativeLifecycleCall, object, NativeLifecycleFault> hook = Hook;
+      return hook == null ? NativeLifecycleFault.None : hook(call, owner);
+    }
+
     /// <summary>Run a native release call, applying an injected fault when a test installed one.</summary>
     internal static int Invoke(NativeLifecycleCall call, object owner, Func<int> nativeCall)
     {
-      Func<NativeLifecycleCall, object, NativeLifecycleFault> hook = Hook;
-      NativeLifecycleFault fault = hook == null ? NativeLifecycleFault.None : hook(call, owner);
+      NativeLifecycleFault fault = Decide(call, owner);
       if (fault == NativeLifecycleFault.RejectBeforeNativeCall)
       {
         return (int)RCLReturnEnum.RCL_RET_INVALID_ARGUMENT;

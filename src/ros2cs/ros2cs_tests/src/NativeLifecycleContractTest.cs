@@ -113,6 +113,40 @@ namespace ROS2.Test
         }
 
         [Test]
+        public void WaitSetInitFailureRollsBackContextAndAllowsRetry()
+        {
+            Ros2cs.Shutdown();
+            int shutdownCalls = 0;
+            int contextFiniCalls = 0;
+            NativeLifecycleFaultInjection.Hook = (call, owner) =>
+            {
+                if (call == NativeLifecycleCall.WaitSetInit)
+                {
+                    return NativeLifecycleFault.FailBeforeNativeCall;
+                }
+                if (call == NativeLifecycleCall.Shutdown)
+                {
+                    shutdownCalls++;
+                }
+                if (call == NativeLifecycleCall.ContextFini)
+                {
+                    contextFiniCalls++;
+                }
+                return NativeLifecycleFault.None;
+            };
+
+            Assert.Throws<AggregateException>(() => Ros2cs.Init());
+            Assert.That(Ros2cs.Ok(), Is.False);
+            Assert.That(Ros2cs.GetWaitSetForTests(), Is.Null);
+            Assert.That(shutdownCalls, Is.EqualTo(1));
+            Assert.That(contextFiniCalls, Is.EqualTo(1));
+
+            NativeLifecycleFaultInjection.Hook = null;
+            Assert.DoesNotThrow(() => Ros2cs.Init());
+            Assert.That(Ros2cs.Ok(), Is.True);
+        }
+
+        [Test]
         public void NodeCleanupErrorIsTerminalStickyAndNeverRepeated()
         {
             Node node = (Node)Ros2cs.CreateNode("contract_node_terminal");

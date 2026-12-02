@@ -8,18 +8,20 @@ on:
 
 jobs:
   ros2cs-tests:
-    name: Jazzy ros2cs tests
+    name: ${{ matrix.distro }} ros2cs tests
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: [humble, jazzy]
     container:
-      # CI is intentionally scoped to the active Jazzy maintenance line.
-      # Other distro files are retained for local/manual review, not matrix claims.
-      image: ros:jazzy
+      image: ros:${{ matrix.distro }}
 
     env:
       # CI hygiene only: suppress telemetry and SDK banner noise; does not affect build output.
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
       DOTNET_NOLOGO: "1"
-      # Match the cache path below inside the ros:jazzy container so sccache writes to restored storage.
+      # Match the cache path below inside each ROS container so sccache writes to restored storage.
       SCCACHE_DIR: /github/home/.cache/sccache
 
     steps:
@@ -51,14 +53,14 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /github/home/.cache/sccache
-          key: sccache-${{ runner.os }}-jazzy-${{ hashFiles('ros2cs_ws/src/ros2cs/ros2_jazzy.repos', 'ros2cs_ws/src/ros2cs/**/CMakeLists.txt', 'ros2cs_ws/src/ros2cs/**/*.cmake', 'ros2cs_ws/src/ros2cs/**/package.xml') }}
+          key: sccache-${{ runner.os }}-${{ matrix.distro }}-${{ hashFiles(format('ros2cs_ws/src/ros2cs/ros2_{0}.repos', matrix.distro), 'ros2cs_ws/src/ros2cs/**/CMakeLists.txt', 'ros2cs_ws/src/ros2cs/**/*.cmake', 'ros2cs_ws/src/ros2cs/**/package.xml') }}
           restore-keys: |
-            sccache-${{ runner.os }}-jazzy-
+            sccache-${{ runner.os }}-${{ matrix.distro }}-
 
       - name: Import source dependencies
         working-directory: ros2cs_ws
         run: |
-          vcs import src < src/ros2cs/ros2_jazzy.repos
+          vcs import src < src/ros2cs/ros2_${{ matrix.distro }}.repos
 
       - name: Install ROS dependencies
         working-directory: ros2cs_ws
@@ -69,7 +71,7 @@ jobs:
       - name: Build ros2cs tests
         working-directory: ros2cs_ws
         run: |
-          . /opt/ros/jazzy/setup.sh
+          . /opt/ros/${{ matrix.distro }}/setup.sh
           # Reset counters so the later stats step reports only this build.
           sccache --zero-stats
           # Build the selected test package and all dependencies needed to compile it.
@@ -86,7 +88,7 @@ jobs:
       - name: Build ros2cs examples
         working-directory: ros2cs_ws
         run: |
-          . /opt/ros/jazzy/setup.sh
+          . /opt/ros/${{ matrix.distro }}/setup.sh
           . install/setup.sh
           # Build examples plus dependencies so the later service/client smoke can run.
           # --merge-install keeps one install tree, matching the setup.sh sourcing used below.
@@ -101,7 +103,7 @@ jobs:
       - name: Build ros2cs spin benchmarks
         working-directory: ros2cs_ws
         run: |
-          . /opt/ros/jazzy/setup.sh
+          . /opt/ros/${{ matrix.distro }}/setup.sh
           . install/setup.sh
           colcon build \
             --packages-up-to ros2cs_spin_benchmarks \
@@ -114,7 +116,7 @@ jobs:
       - name: Run ros2cs benchmark smoke
         working-directory: ros2cs_ws
         run: |
-          . /opt/ros/jazzy/setup.sh
+          . /opt/ros/${{ matrix.distro }}/setup.sh
           . install/setup.sh
           source_commit="$(git -C src/ros2cs rev-parse HEAD)"
           if [ -n "$(git -C src/ros2cs status --porcelain)" ]; then
@@ -138,7 +140,7 @@ jobs:
                 ROS2CS_BENCHMARK_SOURCE_DIRTY="$source_dirty" \
                 ROS2CS_BENCHMARK_SOURCE_ROOT="$source_root" \
                 dotnet "$benchmark" \
-                --distro jazzy \
+                --distro "${{ matrix.distro }}" \
                 --mode "$mode" \
                 --entities 2 \
                 --load "$load" \
@@ -211,7 +213,7 @@ jobs:
       - name: Run ros2cs tests
         working-directory: ros2cs_ws
         run: |
-          . /opt/ros/jazzy/setup.sh
+          . /opt/ros/${{ matrix.distro }}/setup.sh
           . install/setup.sh
           find build -type d \( -name test_results -o -name Testing \) -prune -exec rm -rf {} +
           # Keep test-result running even when colcon test fails, so CI logs include per-test diagnostics.
@@ -262,7 +264,7 @@ jobs:
       - name: Run service/client example smoke
         working-directory: ros2cs_ws
         run: |
-          . /opt/ros/jazzy/setup.sh
+          . /opt/ros/${{ matrix.distro }}/setup.sh
           . install/setup.sh
           dotnet install/lib/ros2cs_examples/dotnet/ros2cs_service.dll > service.log 2>&1 &
           service_pid=$!

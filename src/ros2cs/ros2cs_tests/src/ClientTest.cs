@@ -17,6 +17,7 @@
 // - Added disposed client availability coverage.
 // - Added synchronous call reentry guard coverage.
 // - Added explicit service QoS client-call coverage.
+// - Added non-ASCII string client/service round-trip coverage.
 
 using System;
 using System.Linq;
@@ -137,6 +138,30 @@ namespace ROS2.Test
         }
 
         [Test]
+        public void ClientServiceRoundTripPreservesNonAsciiStrings()
+        {
+            const string serviceName = "utf8_string_service";
+            using var service = Node.CreateService<test_msgs.srv.BasicTypes_Request, test_msgs.srv.BasicTypes_Response>(
+                serviceName,
+                request =>
+                {
+                    var response = new test_msgs.srv.BasicTypes_Response();
+                    response.String_value = request.String_value;
+                    return response;
+                });
+            using var client = Node.CreateClient<test_msgs.srv.BasicTypes_Request, test_msgs.srv.BasicTypes_Response>(
+                serviceName);
+            using var request = new test_msgs.srv.BasicTypes_Request();
+            request.String_value = MessagesTest.NonAsciiText;
+
+            Task<test_msgs.srv.BasicTypes_Response> responseTask = client.CallAsync(request);
+            SpinUntil(() => responseTask.IsCompleted, "Timed out waiting for the string service response.");
+            using test_msgs.srv.BasicTypes_Response result = responseTask.Result;
+
+            Assert.That(result.String_value, Is.EqualTo(MessagesTest.NonAsciiText));
+        }
+
+        [Test]
         public void ReadyOnlyDispatchSkipsIdleClientAndServiceTake()
         {
             Assume.That(Ros2cs.ActiveSpinModeForTests, Is.EqualTo("wait-set"));
@@ -197,6 +222,23 @@ namespace ROS2.Test
             var task = Client.CallAsync(CreateRequest(42, 3));
             SpinUntil(() => task.IsCompleted, "Timed out waiting for service response.");
             Assert.That(task.Result.Sum, Is.EqualTo(45));
+        }
+
+        [Test]
+        public void ClientResponseUnmarshalFailureFaultsPendingTask()
+        {
+            Task<AddTwoInts_Response> pendingTask = Client.CallAsync(CreateRequest(42, 3));
+            long sequence = Client.PendingRequests.Keys.Single();
+            MethodInfo processResponse = typeof(Client<AddTwoInts_Request, AddTwoInts_Response>)
+                .GetMethod("ProcessResponse", BindingFlags.Instance | BindingFlags.NonPublic);
+            var response = new ThrowingResponseMessage(false);
+
+            bool processed = (bool)processResponse.Invoke(Client, new object[] { sequence, response });
+
+            Assert.That(processed, Is.False);
+            Assert.That(pendingTask.IsFaulted, Is.True);
+            Assert.That(pendingTask.Exception.InnerExceptions.Single().Message, Is.EqualTo("response unmarshal failed"));
+            response.Dispose();
         }
 
         [Test]
@@ -447,6 +489,13 @@ namespace ROS2.Test
 
         private sealed class ThrowingResponseMessage : Message, MessageInternals
         {
+            private readonly bool throwOnDispose;
+
+            public ThrowingResponseMessage(bool throwOnDispose = true)
+            {
+                this.throwOnDispose = throwOnDispose;
+            }
+
             public IntPtr Handle { get { return IntPtr.Zero; } }
             public IntPtr TypeSupportHandle { get { return IntPtr.Zero; } }
             public bool IsDisposed { get; private set; }
@@ -454,6 +503,7 @@ namespace ROS2.Test
 
             public void ReadNativeMessage()
             {
+                throw new InvalidOperationException("response unmarshal failed");
             }
 
             public void WriteNativeMessage()
@@ -464,7 +514,10 @@ namespace ROS2.Test
             {
                 DisposeCalls++;
                 IsDisposed = true;
-                throw new InvalidOperationException("response scratch disposal failed");
+                if (throwOnDispose)
+                {
+                    throw new InvalidOperationException("response scratch disposal failed");
+                }
             }
         }
     }
