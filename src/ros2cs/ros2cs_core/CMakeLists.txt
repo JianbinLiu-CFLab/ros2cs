@@ -7,6 +7,7 @@
 # - Collected Fast DDS 3 (fastdds/fastcdr targets) and optional iceoryx packages for Linux standalone builds.
 # - Resolved the zenoh-c runtime for standalone builds on Linux as well as Windows.
 # - Collected the Fast DDS dynamic typesupport that rmw_fastrtps_cpp links on Linux from Jazzy on.
+# - Collected the Lyrical rcl_logging_implementation and rosidl_buffer_backend_registry runtimes on Linux.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -350,10 +351,10 @@ if(STANDALONE_BUILD)
         list(APPEND REQ_STANDALONE_LIBS ${fastdds_LIB_PATH} ${fastcdr_LIB_PATH})
       endif()
 
-      # rmw_fastrtps_cpp links the Fast DDS dynamic typesupport from Jazzy on; it only exports a target.
-      if(UNIX AND "${_library_name}" STREQUAL "rosidl_dynamic_typesupport_fastrtps")
-        fetch_target_lib(rosidl_dynamic_typesupport_fastrtps::rosidl_dynamic_typesupport_fastrtps)
-        list(APPEND REQ_STANDALONE_LIBS ${rosidl_dynamic_typesupport_fastrtps_rosidl_dynamic_typesupport_fastrtps_LIB_PATH})
+      # Optional runtime packages that only export a <package>::<package> target (see the list below).
+      if(UNIX AND "${_library_name}" IN_LIST ros2_optional_target_libs)
+        fetch_target_lib(${_library_name}::${_library_name})
+        list(APPEND REQ_STANDALONE_LIBS ${${_library_name}_${_library_name}_LIB_PATH})
       endif()
 
       # Get C++ runtime support libraries used by tf2/rclcpp based packages.
@@ -594,12 +595,22 @@ if(STANDALONE_BUILD)
     endif()
   endif()
 
+  # Runtime libraries that newer distros link from the core set, collected only when installed:
+  # - rosidl_dynamic_typesupport_fastrtps: rmw_fastrtps_cpp, from Jazzy on;
+  # - rcl_logging_implementation: rcl, rcl_action, rclcpp and rclcpp_action, from Lyrical on;
+  # - rosidl_buffer_backend_registry: rmw_fastrtps_cpp and rmw_zenoh_cpp, from Lyrical on.
+  set(ros2_optional_target_libs
+    rosidl_dynamic_typesupport_fastrtps
+    rcl_logging_implementation
+    rosidl_buffer_backend_registry
+  )
   if(UNIX)
-    # Distros before Jazzy have no dynamic typesupport, so collect it only when it is installed.
-    find_package(rosidl_dynamic_typesupport_fastrtps QUIET)
-    if(rosidl_dynamic_typesupport_fastrtps_FOUND)
-      list(APPEND ros2_standalone_libs rosidl_dynamic_typesupport_fastrtps)
-    endif()
+    foreach(_optional_lib ${ros2_optional_target_libs})
+      find_package(${_optional_lib} QUIET)
+      if(${_optional_lib}_FOUND)
+        list(APPEND ros2_standalone_libs ${_optional_lib})
+      endif()
+    endforeach()
   endif()
 
   if(UNIX AND NOT ros2_distro STREQUAL "foxy")
