@@ -4,6 +4,7 @@
 # Modifications by Jianbin Liu:
 # - Updated standalone dependency closure and Jazzy runtime build metadata.
 # - Made standalone imported-target lookup fail loudly and versioned DLL sorting natural when supported.
+# - Collected Fast DDS 3 (fastdds/fastcdr targets) and optional iceoryx packages for Linux standalone builds.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -340,6 +341,13 @@ if(STANDALONE_BUILD)
         endif()
       endif()
 
+      # Fast DDS 3 (Kilted and later) exports the fastdds and fastcdr targets instead of FastRTPS_LIBRARIES.
+      if(UNIX AND "${_library_name}" STREQUAL "fastdds")
+        fetch_target_lib(fastdds)
+        fetch_target_lib(fastcdr)
+        list(APPEND REQ_STANDALONE_LIBS ${fastdds_LIB_PATH} ${fastcdr_LIB_PATH})
+      endif()
+
       # Get C++ runtime support libraries used by tf2/rclcpp based packages.
       if(UNIX AND "${_library_name}" STREQUAL "class_loader")
         fetch_target_lib(class_loader::class_loader)
@@ -560,12 +568,30 @@ if(STANDALONE_BUILD)
     list(APPEND ros2_standalone_libs rmw_zenoh_cpp)
   endif()
   
+  if(UNIX)
+    # Fast DDS 3 renamed the CMake package; FastRTPS stays for distros that still ship Fast DDS 2.
+    find_package(fastdds QUIET)
+    if(fastdds_FOUND)
+      list(REMOVE_ITEM ros2_standalone_libs FastRTPS)
+      list(APPEND ros2_standalone_libs fastdds)
+    endif()
+  endif()
+
   if(UNIX AND NOT ros2_distro STREQUAL "foxy")
     if(ros2_distro STREQUAL "galactic")
-      list(APPEND ros2_standalone_libs iceoryx_binding_c iceoryx_posh iceoryx_utils)
+      set(_iceoryx_libs iceoryx_binding_c iceoryx_posh iceoryx_utils)
     else()
-      list(APPEND ros2_standalone_libs iceoryx_binding_c iceoryx_posh iceoryx_hoofs)
+      set(_iceoryx_libs iceoryx_binding_c iceoryx_posh iceoryx_hoofs)
     endif()
+    # Only collect iceoryx when the distro ships it; a CycloneDDS built without it does not link it.
+    foreach(_iceoryx_lib ${_iceoryx_libs})
+      find_package(${_iceoryx_lib} QUIET)
+      if(${_iceoryx_lib}_FOUND)
+        list(APPEND ros2_standalone_libs ${_iceoryx_lib})
+      else()
+        message(STATUS "Skipping standalone dependency ${_iceoryx_lib}: package not found")
+      endif()
+    endforeach()
   endif()
 
   foreach(ros2_standalone_lib ${ros2_standalone_libs})
