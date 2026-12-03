@@ -27,7 +27,7 @@ stable, reproducible pin:
 
 ```text
 https://github.com/JianbinLiu-CFLab/ros2cs.git
-version: v0.9.0
+version: v1.0.0-rc.1
 ```
 
 Use `main` only when intentionally tracking current development:
@@ -39,7 +39,7 @@ version: main
 
 Release notes and artifacts:
 
-- https://github.com/JianbinLiu-CFLab/ros2cs/releases/tag/v0.9.0
+- https://github.com/JianbinLiu-CFLab/ros2cs/releases/tag/v1.0.0-rc.1
 
 ### Features
 
@@ -64,7 +64,7 @@ Verified in the current local validation:
 - `ros2cs_tests` and `ros2cs_examples` target `net10.0`.
 
 Evidence baseline: the Unity results come from the ROS2 For Unity Plan30 B6 validation, run on
-ros2cs `d1cdc39` and ROS2 For Unity `ae3026d`. They are not a validation of the published `v0.9.0`
+ros2cs `d1cdc39` and ROS2 For Unity `ae3026d`. They are not a validation of the published `v1.0.0-rc.1`
 artifacts or of later commits; release artifacts need a fresh run on their tagged commits.
 
 Verified in the current CI validation:
