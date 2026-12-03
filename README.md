@@ -10,6 +10,7 @@ Ros2cs
 > - Updated tests/examples target framework references to .NET 10.
 > - Documented the supported ROS 2 Lyrical Windows runtime and artifact line.
 > - Documented the Humble, Jazzy and Lyrical Linux CI matrix.
+> - Documented the Linux standalone native closure check and the current Unity artifact validation.
 
 A C# .NET library for ROS2, including C# implementation of rcl APIs, message generation, tests and examples.
 
@@ -57,9 +58,14 @@ Verified in the current local validation:
 - `RMW_IMPLEMENTATION=rmw_fastrtps_cpp`.
 - MSVC toolchain with Ninja generator.
 - `ros2cs` workspace build/test for the Humble, Jazzy and Lyrical source workspaces.
-- ROS2 For Unity Windows standalone artifact validation for the Jazzy and Lyrical runtime artifacts.
+- ROS2 For Unity Windows standalone artifact validation for the Humble, Jazzy and Lyrical runtime
+  artifacts: Unity 6000.3.14f1 EditMode/PlayMode tests and Mono/IL2CPP Players.
 - `ros2cs_common`, `ros2cs_core`, and generated message assemblies remain `netstandard2.0`.
 - `ros2cs_tests` and `ros2cs_examples` target `net10.0`.
+
+Evidence baseline: the Unity results come from the ROS2 For Unity Plan30 B6 validation, run on
+ros2cs `d1cdc39` and ROS2 For Unity `ae3026d`. They are not a validation of the published `v0.9.0`
+artifacts or of later commits; release artifacts need a fresh run on their tagged commits.
 
 Verified in the current CI validation:
 
@@ -69,6 +75,9 @@ Verified in the current CI validation:
   `colcon test`, for the Humble, Jazzy and Lyrical source workspaces, with the
   test gate rejecting zero executed test cases.
 - Service/client example smoke on all three distributions.
+- Standalone native closure (`-DSTANDALONE_BUILD=ON`) on all three distributions: every
+  collected library resolves inside the standalone directory or the base system under `env -i`,
+  with a negative case that removes one library. See [README-UBUNTU.md](README-UBUNTU.md#standalone-native-closure).
 - Spin benchmark smoke: wait-set and direct modes on Humble and Jazzy; direct
   mode only on Lyrical, which uses the direct spin fallback by default.
   Lyrical Linux CI does not validate the Lyrical wait-set path or Unity Player
@@ -76,11 +85,13 @@ Verified in the current CI validation:
 
 Not yet verified in the current maintenance round:
 
-- Ubuntu 20.04 / 22.04.
-- Ubuntu 24.04 outside the CI container setup.
+- Ubuntu 20.04.
+- Ubuntu 22.04, 24.04 and 26.04 outside the CI containers.
+- Runtime communication over Cyclone DDS or Zenoh. CI only checks that their libraries are part of
+  the standalone closure.
 - Windows 11.
 - ROS 2 Foxy / Galactic / Rolling on this branch.
-- Broad cross-platform Unity Player validation beyond the recorded Windows Jazzy/Lyrical artifact path.
+- Unity Players on Linux outside the local WSL2 Jazzy run recorded by ROS2 For Unity.
 
 ### Platform goals and legacy matrix
 
@@ -94,7 +105,7 @@ Historical/project OS targets:
 > The current Humble, Jazzy and Lyrical Windows validation evidence is Windows 10
 > LTSC locally. Linux CI covers Humble, Jazzy and Lyrical (official `ros:<distro>`
 > containers; Lyrical in direct spin mode only). Treat Windows 11, Ubuntu
-> 20.04/22.04, native/non-container Ubuntu 24.04, and non-FastRTPS RMW entries
+> 20.04, Ubuntu outside the CI containers, and non-FastRTPS RMW entries
 > as expected or legacy targets until they have fresh build/test evidence.
 
 Historical/project ROS2 distribution targets:
@@ -121,7 +132,7 @@ After cloning the project and importing .repos, you can simply put your message 
 
 Please follow the OS-specific instructions for your build:
 
-- [Ubuntu Instructions](README-UBUNTU.md) - legacy, not recently verified for this Jazzy maintenance branch
+- [Ubuntu Instructions](README-UBUNTU.md) - Humble/Jazzy/Lyrical, verified in the official ROS 2 CI containers
 - [Windows Instructions](README-WINDOWS.md) - current validation targets are Windows 10 LTSC + Humble/Jazzy/Lyrical
 
 Windows build profiles for full validation, daily core/test iteration, and

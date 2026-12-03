@@ -16,11 +16,11 @@
 Current GREEN evidence for this maintenance branch is:
 
 - Windows 10 IoT Enterprise LTSC 2021 (`10.0.19044`).
-- ROS 2 Jazzy and ROS 2 Lyrical from local pixi-based Windows distributions.
+- ROS 2 Humble, Jazzy and Lyrical from local Windows distributions.
 - `RMW_IMPLEMENTATION=rmw_fastrtps_cpp`.
 - MSVC compiler with Ninja generator.
-- `ros2cs` source workspace build/test for Jazzy and Lyrical.
-- ROS2 For Unity Windows standalone artifact rebuild/packaging for Jazzy and Lyrical.
+- `ros2cs` source workspace build/test for Humble, Jazzy and Lyrical.
+- ROS2 For Unity Windows standalone artifact rebuild/packaging for Humble, Jazzy and Lyrical.
 - `ros2cs_common`, `ros2cs_core`, and generated message assemblies on `netstandard2.0`.
 - `ros2cs_tests` and `ros2cs_examples` on `net10.0`.
 - Latest public maintenance release: [`v0.9.0`](https://github.com/JianbinLiu-CFLab/ros2cs/releases/tag/v0.9.0).
@@ -48,7 +48,7 @@ separate run with `ROS2CS_SPIN_FALLBACK=waitset`.
 
 ### Prerequisites
 
-*  ROS2 installed on the system. For this maintenance branch, the verified Windows targets are ROS 2 Jazzy and ROS 2 Lyrical.
+*  ROS2 installed on the system. For this maintenance branch, the verified Windows targets are ROS 2 Humble, Jazzy and Lyrical.
 *  vcstool package - [see here](https://github.com/dirk-thomas/vcstool)
 *  .NET 10 SDK for tests/examples.
 *  `ros2cs_common`, `ros2cs_core`, and generated message assemblies remain compatible with `netstandard2.0`.
