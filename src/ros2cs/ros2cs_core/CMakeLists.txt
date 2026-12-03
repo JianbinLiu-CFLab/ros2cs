@@ -4,6 +4,10 @@
 # Modifications by Jianbin Liu:
 # - Updated standalone dependency closure and Jazzy runtime build metadata.
 # - Made standalone imported-target lookup fail loudly and versioned DLL sorting natural when supported.
+# - Collected Fast DDS 3 (fastdds/fastcdr targets) and optional iceoryx packages for Linux standalone builds.
+# - Resolved the zenoh-c runtime for standalone builds on Linux as well as Windows.
+# - Collected the Fast DDS dynamic typesupport that rmw_fastrtps_cpp links on Linux from Jazzy on.
+# - Collected the Lyrical rcl_logging_implementation and rosidl_buffer_backend_registry runtimes on Linux.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -340,6 +344,19 @@ if(STANDALONE_BUILD)
         endif()
       endif()
 
+      # Fast DDS 3 (Kilted and later) exports the fastdds and fastcdr targets instead of FastRTPS_LIBRARIES.
+      if(UNIX AND "${_library_name}" STREQUAL "fastdds")
+        fetch_target_lib(fastdds)
+        fetch_target_lib(fastcdr)
+        list(APPEND REQ_STANDALONE_LIBS ${fastdds_LIB_PATH} ${fastcdr_LIB_PATH})
+      endif()
+
+      # Optional runtime packages that only export a <package>::<package> target (see the list below).
+      if(UNIX AND "${_library_name}" IN_LIST ros2_optional_target_libs)
+        fetch_target_lib(${_library_name}::${_library_name})
+        list(APPEND REQ_STANDALONE_LIBS ${${_library_name}_${_library_name}_LIB_PATH})
+      endif()
+
       # Get C++ runtime support libraries used by tf2/rclcpp based packages.
       if(UNIX AND "${_library_name}" STREQUAL "class_loader")
         fetch_target_lib(class_loader::class_loader)
@@ -380,24 +397,33 @@ if(STANDALONE_BUILD)
 
       # Get rmw_zenoh_cpp and its zenoh-c vendor runtime for distros that ship them (e.g. Lyrical).
       # rmw_zenoh_cpp reuses the FastRTPS typesupport already in the closure; the only new native
-      # libraries are rmw_zenoh_cpp.dll and the self-contained zenohc.dll.
+      # libraries are rmw_zenoh_cpp and the self-contained zenoh-c runtime (zenohc.dll / libzenohc.so).
       if("${_library_name}" STREQUAL "rmw_zenoh_cpp")
         fetch_target_lib(rmw_zenoh_cpp::rmw_zenoh_cpp)
         list(APPEND REQ_STANDALONE_LIBS ${rmw_zenoh_cpp_rmw_zenoh_cpp_LIB_PATH})
+        # On Linux, zenoh-c is installed under the zenoh_cpp_vendor prefix (opt/zenoh_cpp_vendor),
+        # which only that vendor package's config adds to the search path.
         if(NOT TARGET zenohc::shared)
-          find_package(zenohc QUIET)
+          find_package(zenoh_cpp_vendor QUIET)
         endif()
-        # zenohc exposes a plain IMPORTED_LOCATION (bin/zenohc.dll), not the per-config
-        # IMPORTED_LOCATION_<CONFIG> that fetch_target_lib expects, so read it directly.
-        set(_zenohc_dll "")
-        if(TARGET zenohc::shared)
-          get_target_property(_zenohc_dll zenohc::shared IMPORTED_LOCATION)
+        if(NOT TARGET zenohc::shared)
+          set(_zenohc_hints "")
+          if(zenoh_cpp_vendor_DIR)
+            list(APPEND _zenohc_hints "${zenoh_cpp_vendor_DIR}/../../../opt/zenoh_cpp_vendor")
+          endif()
+          find_package(zenohc QUIET CONFIG HINTS ${_zenohc_hints})
         endif()
-        if(_zenohc_dll AND NOT "${_zenohc_dll}" STREQUAL "_zenohc_dll-NOTFOUND")
-          list(APPEND REQ_STANDALONE_LIBS ${_zenohc_dll})
-        else()
-          message(FATAL_ERROR "rmw_zenoh_cpp requested for standalone deploy but zenohc.dll (zenohc::shared IMPORTED_LOCATION) was not found")
+        if(NOT TARGET zenohc::shared)
+          message(FATAL_ERROR "rmw_zenoh_cpp requested for standalone deploy but the zenohc::shared target was not found (zenoh_cpp_vendor_DIR='${zenoh_cpp_vendor_DIR}', zenohc_DIR='${zenohc_DIR}')")
         endif()
+        # zenohc exposes a plain IMPORTED_LOCATION (bin/zenohc.dll on Windows), not the per-config
+        # IMPORTED_LOCATION_<CONFIG> that fetch_target_lib expects, so read it first and fall back.
+        get_target_property(zenohc_shared_LIB_PATH zenohc::shared IMPORTED_LOCATION)
+        if(NOT zenohc_shared_LIB_PATH)
+          fetch_target_lib(zenohc::shared)
+        endif()
+        message(STATUS "Found standalone target dependency zenohc::shared: ${zenohc_shared_LIB_PATH}")
+        list(APPEND REQ_STANDALONE_LIBS ${zenohc_shared_LIB_PATH})
       endif()
 
       # Get cyclonedds iceoryx dependency for ros2 galaxy (unix only)
@@ -560,12 +586,48 @@ if(STANDALONE_BUILD)
     list(APPEND ros2_standalone_libs rmw_zenoh_cpp)
   endif()
   
+  if(UNIX)
+    # Fast DDS 3 renamed the CMake package; FastRTPS stays for distros that still ship Fast DDS 2.
+    find_package(fastdds QUIET)
+    if(fastdds_FOUND)
+      list(REMOVE_ITEM ros2_standalone_libs FastRTPS)
+      list(APPEND ros2_standalone_libs fastdds)
+    endif()
+  endif()
+
+  # Runtime libraries that newer distros link from the core set, collected only when installed:
+  # - rosidl_dynamic_typesupport_fastrtps: rmw_fastrtps_cpp, from Jazzy on;
+  # - rcl_logging_implementation: rcl, rcl_action, rclcpp and rclcpp_action, from Lyrical on;
+  # - rosidl_buffer_backend_registry: rmw_fastrtps_cpp and rmw_zenoh_cpp, from Lyrical on.
+  set(ros2_optional_target_libs
+    rosidl_dynamic_typesupport_fastrtps
+    rcl_logging_implementation
+    rosidl_buffer_backend_registry
+  )
+  if(UNIX)
+    foreach(_optional_lib ${ros2_optional_target_libs})
+      find_package(${_optional_lib} QUIET)
+      if(${_optional_lib}_FOUND)
+        list(APPEND ros2_standalone_libs ${_optional_lib})
+      endif()
+    endforeach()
+  endif()
+
   if(UNIX AND NOT ros2_distro STREQUAL "foxy")
     if(ros2_distro STREQUAL "galactic")
-      list(APPEND ros2_standalone_libs iceoryx_binding_c iceoryx_posh iceoryx_utils)
+      set(_iceoryx_libs iceoryx_binding_c iceoryx_posh iceoryx_utils)
     else()
-      list(APPEND ros2_standalone_libs iceoryx_binding_c iceoryx_posh iceoryx_hoofs)
+      set(_iceoryx_libs iceoryx_binding_c iceoryx_posh iceoryx_hoofs)
     endif()
+    # Only collect iceoryx when the distro ships it; a CycloneDDS built without it does not link it.
+    foreach(_iceoryx_lib ${_iceoryx_libs})
+      find_package(${_iceoryx_lib} QUIET)
+      if(${_iceoryx_lib}_FOUND)
+        list(APPEND ros2_standalone_libs ${_iceoryx_lib})
+      else()
+        message(STATUS "Skipping standalone dependency ${_iceoryx_lib}: package not found")
+      endif()
+    endforeach()
   endif()
 
   foreach(ros2_standalone_lib ${ros2_standalone_libs})

@@ -327,3 +327,135 @@ jobs:
           cat service.log
           cat client.log
           grep -q "Sum = 9" client.log
+
+      - name: Build ros2cs_core standalone closure
+        working-directory: ros2cs_ws
+        # Container steps default to sh, whose read has no -d; the ELF loop below needs bash.
+        # nounset stays off because the ROS setup scripts read unset optional variables.
+        shell: bash
+        run: |
+          set -eo pipefail
+          # The STANDALONE_BUILD path collects the native closure that ROS2 For Unity ships; the
+          # regular build above does not enter it, so build it into a separate install tree here.
+          apt-get install -y --no-install-recommends patchelf "ros-${{ matrix.distro }}-rmw-cyclonedds-cpp"
+          if [ "${{ matrix.distro }}" = "lyrical" ]; then
+            apt-get install -y --no-install-recommends ros-lyrical-rmw-zenoh-cpp
+          fi
+          if [ "${{ matrix.distro }}" = "lyrical" ]; then
+            # Diagnostics for the zenoh-c lookup: where the vendor installs its config and runtime.
+            find /opt/ros/lyrical \( -iname 'zenohc*config.cmake' -o -name 'libzenohc.so*' \) -print
+            readelf -d /opt/ros/lyrical/lib/librmw_zenoh_cpp.so | grep -E 'NEEDED|RUNPATH|RPATH' || true
+          fi
+          . /opt/ros/${{ matrix.distro }}/setup.sh
+          . install/setup.sh
+          colcon build \
+            --packages-select ros2cs_core \
+            --merge-install \
+            --build-base build-standalone \
+            --install-base install-standalone \
+            --event-handlers console_direct+ \
+            --cmake-args -DSTANDALONE_BUILD=ON
+          standalone="$PWD/install-standalone/standalone"
+          ls -1 "$standalone"
+          required="librcl.so librmw_fastrtps_cpp.so libfastcdr.so libddsc.so librmw_cyclonedds_cpp.so"
+          if [ "${{ matrix.distro }}" = "lyrical" ]; then
+            required="$required libfastdds.so librmw_zenoh_cpp.so libzenohc.so"
+          else
+            required="$required libfastrtps.so"
+          fi
+          missing=0
+          for lib in $required; do
+            if ! ls "$standalone/$lib"* >/dev/null 2>&1; then
+              echo "Missing standalone library: $lib"
+              missing=1
+            fi
+          done
+          broken=$(find "$standalone" -xtype l)
+          if [ -n "$broken" ]; then
+            echo "Broken standalone symlinks:"
+            echo "$broken"
+            missing=1
+          fi
+          # ELF closure with only the standalone directory on the search path: every DT_NEEDED entry
+          # must resolve into the directory or the base system, never into a ROS install or the workspace.
+          check_closure() {
+            local dir="$1" log="$2"
+
+            if ! find "$dir" -maxdepth 1 -type f -name '*.so*' -print0 |
+              sort -z |
+              while IFS= read -r -d '' lib; do
+                echo "==> $lib"
+                env -i PATH=/usr/bin:/bin LD_LIBRARY_PATH="$dir" \
+                  ldd "$lib" || exit 2
+              done >"$log" 2>&1; then
+              echo "ELF inspection failed in $dir" >&2
+              return 2
+            fi
+
+            if ! grep -q '^==> ' "$log"; then
+              echo "No ELF libraries were inspected in $dir." >&2
+              return 2
+            fi
+
+            echo "Inspected $(grep -c '^==> ' "$log") libraries in $dir."
+
+            local unresolved leaked
+
+            unresolved=$(awk '
+              /^==> / { lib = $2; next }
+              /not found/ { print lib ": " $1 }
+            ' "$log" | sort -u) || return 2
+
+            leaked=$(awk -v dir="$dir/" -v workspace="$GITHUB_WORKSPACE/" '
+              /^==> / { lib = $2; next }
+              $2 == "=>" && index($3, dir) != 1 &&
+              (index($3, "/opt/") == 1 || index($3, workspace) == 1) {
+                print lib ": " $0
+              }
+            ' "$log") || return 2
+
+            if [ -n "$unresolved" ]; then
+              echo "Unresolved dependencies:"
+              echo "$unresolved"
+            fi
+
+            if [ -n "$leaked" ]; then
+              echo "Dependencies resolved into a ROS install or the workspace:"
+              echo "$leaked"
+            fi
+
+            [ -z "$unresolved" ] && [ -z "$leaked" ]
+          }
+          closure_log=/tmp/ros2cs-standalone-ldd.log
+          if ! check_closure "$standalone" "$closure_log"; then
+            missing=1
+          fi
+          echo "Libraries resolved outside the standalone directory:"
+          awk -v dir="$standalone/" '$2 == "=>" && index($3, dir) != 1 { print "  " $1 " => " $3 }' "$closure_log" | sort -u
+          # Negative check: removing a core ROSIDL library must
+          # produce an actual unresolved dependency.
+
+          negative=$(mktemp -d)
+          cp -a "$standalone/." "$negative/"
+          rm -f "$negative"/librmw_dds_common__rosidl_generator_c.so*
+
+          negative_log=/tmp/ros2cs-standalone-negative-ldd.log
+          negative_status=0
+
+          check_closure "$negative" "$negative_log" \
+            || negative_status=$?
+
+          if [ "$negative_status" -eq 1 ] &&
+             grep -Eq '^[[:space:]]*librmw_dds_common__rosidl_generator_c\.so(\.[0-9]+)*[[:space:]]+=>[[:space:]]+not found' \
+               "$negative_log"; then
+
+            echo "Negative check PASS: missing core ROSIDL dependency detected."
+
+          else
+            echo "Negative check FAIL: unexpected status $negative_status"
+            cat "$negative_log"
+            missing=1
+          fi
+
+          rm -rf "$negative"
+          exit "$missing"
