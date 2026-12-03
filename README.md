@@ -63,6 +63,10 @@ Verified in the current local validation:
 - `ros2cs_common`, `ros2cs_core`, and generated message assemblies remain `netstandard2.0`.
 - `ros2cs_tests` and `ros2cs_examples` target `net10.0`.
 
+Evidence baseline: the Unity results come from the ROS2 For Unity Plan30 B6 validation, run on
+ros2cs `d1cdc39` and ROS2 For Unity `ae3026d`. They are not a validation of the published `v0.9.0`
+artifacts or of later commits; release artifacts need a fresh run on their tagged commits.
+
 Verified in the current CI validation:
 
 - Ubuntu 24.04 GitHub Actions runner with the official `ros:humble`,
@@ -81,8 +85,10 @@ Verified in the current CI validation:
 
 Not yet verified in the current maintenance round:
 
-- Ubuntu 20.04 / 22.04.
-- Ubuntu 24.04 outside the CI container setup.
+- Ubuntu 20.04.
+- Ubuntu 22.04, 24.04 and 26.04 outside the CI containers.
+- Runtime communication over Cyclone DDS or Zenoh. CI only checks that their libraries are part of
+  the standalone closure.
 - Windows 11.
 - ROS 2 Foxy / Galactic / Rolling on this branch.
 - Unity Players on Linux outside the local WSL2 Jazzy run recorded by ROS2 For Unity.
@@ -99,7 +105,7 @@ Historical/project OS targets:
 > The current Humble, Jazzy and Lyrical Windows validation evidence is Windows 10
 > LTSC locally. Linux CI covers Humble, Jazzy and Lyrical (official `ros:<distro>`
 > containers; Lyrical in direct spin mode only). Treat Windows 11, Ubuntu
-> 20.04/22.04, native/non-container Ubuntu 24.04, and non-FastRTPS RMW entries
+> 20.04, Ubuntu outside the CI containers, and non-FastRTPS RMW entries
 > as expected or legacy targets until they have fresh build/test evidence.
 
 Historical/project ROS2 distribution targets:

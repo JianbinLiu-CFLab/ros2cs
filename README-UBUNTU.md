@@ -33,6 +33,12 @@ Target frameworks: `ros2cs_common`, `ros2cs_core` and generated message assembli
 
 ### Prerequisites
 
+Source the ROS 2 installation first; `setup.bash` sets `ROS_DISTRO`, which the commands below use.
+
+```bash
+source /opt/ros/jazzy/setup.bash   # or /opt/ros/humble, /opt/ros/lyrical
+```
+
 - ROS 2 Humble, Jazzy or Lyrical, with `test-msgs` and the RMW packages you want to ship.
 - `vcstool`.
 - .NET 10 SDK ([install guide](https://learn.microsoft.com/dotnet/core/install/linux-ubuntu)).
@@ -44,7 +50,7 @@ sudo apt-get install -y python3-vcstool patchelf \
   ros-${ROS_DISTRO}-rmw-fastrtps-cpp \
   ros-${ROS_DISTRO}-rmw-cyclonedds-cpp
 # Lyrical only: Zenoh RMW (its zenoh-c runtime is collected into the standalone closure).
-sudo apt-get install -y ros-lyrical-rmw-zenoh-cpp
+if [ "$ROS_DISTRO" = lyrical ]; then sudo apt-get install -y ros-lyrical-rmw-zenoh-cpp; fi
 ```
 
 On Ubuntu 26.04 (Lyrical), install the .NET runtime dependencies before the SDK; without ICU the
@@ -56,22 +62,31 @@ sudo apt-get install -y ca-certificates libc6 libgcc-s1 libgssapi-krb5-2 libicu7
 
 ### Steps
 
+In the ros2cs checkout, with ROS 2 sourced:
+
 ```bash
-source /opt/ros/${ROS_DISTRO}/setup.bash
 ./get_repos.sh                 # vcstool import of ros2_${ROS_DISTRO}.repos
-./build.sh --with-tests        # overlay build
-./build.sh --standalone        # standalone build: ROS 2 native libraries are copied next to ros2cs
+rosdep update                  # run `sudo rosdep init` once first if rosdep was never initialised
+rosdep install --from-paths src --ignore-src -y
+./build.sh --with-tests        # overlay build into build-$ROS_DISTRO / install-$ROS_DISTRO
+./test.sh                      # ros2cs tests against that tree
+# Standalone build in its own tree, so it does not reconfigure the overlay build.
+./build.sh --standalone \
+  --build-base "build-${ROS_DISTRO}-standalone" \
+  --install-base "install-${ROS_DISTRO}-standalone"
 ```
 
 - `get_repos.sh --get-custom-messages` also imports `custom_messages.repos`.
-- `build.sh` runs `colcon build --merge-install`. Run `colcon test` from the same directory with
-  `--merge-install` and the same `--build-base`/`--install-base`.
+- `build.sh` runs `colcon build --merge-install`. `test.sh` uses the same layout, checks that the
+  tree was built for the current `ROS_DISTRO`, clears old results and fails when no test ran. Pass
+  the same `--build-base`/`--install-base` to both scripts when you change them.
 - See the main README [Testing section](README.md#testing).
 
 ## Standalone native closure
 
 `./build.sh --standalone` (CMake `-DSTANDALONE_BUILD=ON` in `ros2cs_core`) copies the ROS 2 native
-libraries that ros2cs needs into `install/standalone`, so a machine without ROS 2 (for example a
+libraries that ros2cs needs into `<install-base>/standalone` (`install-${ROS_DISTRO}-standalone/standalone`
+with the commands above), so a machine without ROS 2 (for example a
 Unity Player host) can load them. It collects:
 
 - `rcl`, `rcutils`, `rmw_implementation`, type support and their dependencies;
@@ -82,17 +97,34 @@ Unity Player host) can load them. It collects:
   `rcl_logging_implementation` and `rosidl_buffer_backend_registry` (Lyrical).
 
 Check the closure with only the standalone directory on the library path. Every dependency must
-resolve inside that directory or to a base-system library, never to `/opt/ros` or the workspace:
+resolve inside that directory or to a base-system library, never to `/opt` or the workspace. Run
+from the ros2cs checkout; the check exits `0` when the closure is complete, `1` when a dependency is
+unresolved or leaks, and `2` when no library was inspected:
 
 ```bash
-dir=install/standalone
-for lib in "$dir"/*.so*; do
-  env -i PATH=/usr/bin:/bin LD_LIBRARY_PATH="$dir" ldd "$lib"
-done | grep -E "not found|/opt/ros" && echo "closure is incomplete"
+dir="$PWD/install-${ROS_DISTRO}-standalone/standalone"
+log=/tmp/ros2cs-closure.log
+find "$dir" -maxdepth 1 -type f -name '*.so*' 2>/dev/null | sort | while IFS= read -r lib; do
+  echo "==> $lib"
+  env -i PATH=/usr/bin:/bin LD_LIBRARY_PATH="$dir" ldd "$lib" 2>&1 || echo "ldd failed: $lib"
+done > "$log"
+awk -v dir="$dir/" -v ws="$PWD/" '
+  /^==> / { n++; lib = $2; next }
+  /not found|ldd failed/ { bad++; print lib ": " $0; next }
+  $2 == "=>" && index($3, dir) != 1 && (index($3, "/opt/") == 1 || index($3, ws) == 1) {
+    bad++; print lib ": " $0
+  }
+  END {
+    if (n == 0) { print "no libraries inspected in " dir; exit 2 }
+    print n " libraries inspected"
+    exit bad ? 1 : 0
+  }' "$log"
 ```
 
-CI runs this check for each distribution (step "Build ros2cs_core standalone closure"), including a
-negative case that removes one library and expects the check to fail.
+This is the ELF part of the CI gate (`.github/workflows/ci.yml`, step "Build ros2cs_core standalone
+closure"). CI additionally requires the RMW and DDS libraries to be present, rejects broken symlinks,
+and runs a negative case that removes one library and expects the check to fail. Use the CI step as
+the reference when the two differ.
 
 ## Known pitfalls
 
