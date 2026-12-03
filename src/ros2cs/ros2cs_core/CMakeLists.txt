@@ -393,11 +393,20 @@ if(STANDALONE_BUILD)
       if("${_library_name}" STREQUAL "rmw_zenoh_cpp")
         fetch_target_lib(rmw_zenoh_cpp::rmw_zenoh_cpp)
         list(APPEND REQ_STANDALONE_LIBS ${rmw_zenoh_cpp_rmw_zenoh_cpp_LIB_PATH})
+        # On Linux, zenoh-c is installed under the zenoh_cpp_vendor prefix (opt/zenoh_cpp_vendor),
+        # which only that vendor package's config adds to the search path.
         if(NOT TARGET zenohc::shared)
-          find_package(zenohc QUIET)
+          find_package(zenoh_cpp_vendor QUIET)
         endif()
         if(NOT TARGET zenohc::shared)
-          message(FATAL_ERROR "rmw_zenoh_cpp requested for standalone deploy but the zenohc::shared target was not found")
+          set(_zenohc_hints "")
+          if(zenoh_cpp_vendor_DIR)
+            list(APPEND _zenohc_hints "${zenoh_cpp_vendor_DIR}/../../../opt/zenoh_cpp_vendor")
+          endif()
+          find_package(zenohc QUIET CONFIG HINTS ${_zenohc_hints})
+        endif()
+        if(NOT TARGET zenohc::shared)
+          message(FATAL_ERROR "rmw_zenoh_cpp requested for standalone deploy but the zenohc::shared target was not found (zenoh_cpp_vendor_DIR='${zenoh_cpp_vendor_DIR}', zenohc_DIR='${zenohc_DIR}')")
         endif()
         # zenohc exposes a plain IMPORTED_LOCATION (bin/zenohc.dll on Windows), not the per-config
         # IMPORTED_LOCATION_<CONFIG> that fetch_target_lib expects, so read it first and fall back.
