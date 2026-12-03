@@ -1,4 +1,4 @@
-# ROS2CS - Ubuntu 20.04 / 22.04 / 24.04 (legacy - not recently verified)
+# ROS2CS - Ubuntu (Humble 22.04, Jazzy 24.04, Lyrical 26.04)
 
 > Modifications Copyright (c) 2026 Jianbin Liu.
 >
@@ -7,85 +7,106 @@
 > - Noted the .NET 10 tests/examples target framework change without rewriting the Ubuntu flow.
 > - Refreshed SDK and ROS sourcing examples to avoid stale .NET 6 / Foxy copy-paste paths.
 > - Updated tests/examples target framework references to .NET 10.
+> - Replaced the legacy status with the Humble, Jazzy and Lyrical CI evidence, and documented the
+>   standalone native closure build and its known pitfalls.
 
 ## Current verification status
 
-These Ubuntu instructions are legacy guidance. They have not been recently verified for the current Jazzy maintenance branch.
+Verified in CI (GitHub Actions, Ubuntu 24.04 runner, official `ros:<distro>` containers):
 
-Current local validation was performed on Windows 10 LTSC with ROS 2 Jazzy. Ubuntu 20.04 / 22.04 / 24.04 should be treated as unverified until a fresh Ubuntu build/test run records commands, exit codes, and key output.
+| ROS 2 | Ubuntu base | Overlay build, tests, examples | Standalone closure (`STANDALONE_BUILD=ON`) |
+|---|---|---|---|
+| Humble | 22.04 | verified | verified: Fast DDS 2, Cyclone DDS |
+| Jazzy | 24.04 | verified | verified: Fast DDS 2, Cyclone DDS |
+| Lyrical | 26.04 | verified (direct spin mode) | verified: Fast DDS 3, Cyclone DDS, Zenoh |
 
-The current target framework split is:
+Not verified:
 
-- `ros2cs_common`, `ros2cs_core`, and generated message assemblies: `netstandard2.0`.
-- `ros2cs_tests` and `ros2cs_examples`: `net10.0`.
+- Native Ubuntu installs outside the CI containers.
+- Ubuntu 20.04 and ROS 2 Foxy/Galactic. The instructions below may still work there but have no
+  current evidence.
 
-The Ubuntu flow below still needs a fresh build/test run before claiming support
-for this branch, but the SDK and ROS sourcing commands now match the current
-target framework split.
+Target frameworks: `ros2cs_common`, `ros2cs_core` and generated message assemblies are
+`netstandard2.0`; `ros2cs_tests` and `ros2cs_examples` are `net10.0`.
 
 ## Building
 
 ### Prerequisites
 
-**General**
-
-- ROS2 installed on the system, along with `test-msgs`, `cyclonedds` and `fastrtps` packages
-- vcstool package - [see here](https://github.com/dirk-thomas/vcstool)
-- .NET 10 SDK - [see here](https://www.microsoft.com/net/learn/get-started)
-
+- ROS 2 Humble, Jazzy or Lyrical, with `test-msgs` and the RMW packages you want to ship.
+- `vcstool`.
+- .NET 10 SDK ([install guide](https://learn.microsoft.com/dotnet/core/install/linux-ubuntu)).
+- `patchelf` for standalone builds.
 
 ```bash
-# Install rmw and tests-msgs for your ROS2 distribution
-apt install -y ros-${ROS_DISTRO}-test-msgs
-apt install -y ros-${ROS_DISTRO}-fastrtps ros-${ROS_DISTRO}-rmw-fastrtps-cpp
-apt install -y ros-${ROS_DISTRO}-cyclonedds ros-${ROS_DISTRO}-rmw-cyclonedds-cpp
-
-# Install vcstool package
-curl -s https://packagecloud.io/install/repositories/dirk-thomas/vcstool/script.deb.sh | sudo bash
-sudo apt-get update
-sudo apt-get install -y python3-vcstool
-
-# Install Microsoft packages (Ubuntu 20.04 only)
-wget https://packages.microsoft.com/config/ubuntu/$(lsb_release -rs)/packages-microsoft-prod.deb -O packages-microsoft-prod.deb
-sudo dpkg -i packages-microsoft-prod.deb
-rm packages-microsoft-prod.deb
-
-# Install .NET 10 SDK
-sudo apt-get update; \
-  sudo apt-get install -y apt-transport-https && \
-  sudo apt-get update && \
-  sudo apt-get install -y dotnet-sdk-10.0
+sudo apt-get install -y python3-vcstool patchelf \
+  ros-${ROS_DISTRO}-test-msgs \
+  ros-${ROS_DISTRO}-rmw-fastrtps-cpp \
+  ros-${ROS_DISTRO}-rmw-cyclonedds-cpp
+# Lyrical only: Zenoh RMW (its zenoh-c runtime is collected into the standalone closure).
+sudo apt-get install -y ros-lyrical-rmw-zenoh-cpp
 ```
 
-**Optional**
-
-- `patchelf` tool for standalone version builds
+On Ubuntu 26.04 (Lyrical), install the .NET runtime dependencies before the SDK; without ICU the
+`dotnet` host aborts:
 
 ```bash
-sudo apt install patchelf
+sudo apt-get install -y ca-certificates libc6 libgcc-s1 libgssapi-krb5-2 libicu78 libssl3t64 libstdc++6 tzdata
 ```
 
 ### Steps
 
-- Clone this project
-- Source your ROS2 installation
-  ```bash
-  source /opt/ros/${ROS_DISTRO}/setup.bash
-  ```
-- Navigate to the top project folder and pull required repositories
-  ```bash
-  ./get_repos.sh
-  ```
-  - You can run `get_repos` script with `--get-custom-messages argument` to fetch extra messages from `custom_messages.repos` file.
-  - It will use `vcstool` to download required ROS2 packages. By default, this will get repositories as set in `ros2_${ROS_DISTRO}.repos`.
-- Build package in _overlay_ mode:
-  ```bash
-  ./build.sh
-  ```
-  or to build a _standalone_ version:
-  ```bash
-  ./build.sh --standalone
-  ```
-  - It invokes `colcon_build` with `--merge-install` argument to simplify libraries installation.
-  - You can build tests by adding `--with-tests` argument to command.
-- To test your build please check main readme [Testing section](README.md#testing)
+```bash
+source /opt/ros/${ROS_DISTRO}/setup.bash
+./get_repos.sh                 # vcstool import of ros2_${ROS_DISTRO}.repos
+./build.sh --with-tests        # overlay build
+./build.sh --standalone        # standalone build: ROS 2 native libraries are copied next to ros2cs
+```
+
+- `get_repos.sh --get-custom-messages` also imports `custom_messages.repos`.
+- `build.sh` runs `colcon build --merge-install`. Run `colcon test` from the same directory with
+  `--merge-install` and the same `--build-base`/`--install-base`.
+- See the main README [Testing section](README.md#testing).
+
+## Standalone native closure
+
+`./build.sh --standalone` (CMake `-DSTANDALONE_BUILD=ON` in `ros2cs_core`) copies the ROS 2 native
+libraries that ros2cs needs into `install/standalone`, so a machine without ROS 2 (for example a
+Unity Player host) can load them. It collects:
+
+- `rcl`, `rcutils`, `rmw_implementation`, type support and their dependencies;
+- Fast DDS: `fastrtps` on Humble and Jazzy, `fastdds` + `fastcdr` (Fast DDS 3) on Lyrical;
+- Cyclone DDS when `rmw_cyclonedds_cpp` is installed;
+- on Lyrical, `rmw_zenoh_cpp` and `zenohc` when `rmw_zenoh_cpp` is installed;
+- optional libraries when present: `rosidl_dynamic_typesupport_fastrtps` (Jazzy and later),
+  `rcl_logging_implementation` and `rosidl_buffer_backend_registry` (Lyrical).
+
+Check the closure with only the standalone directory on the library path. Every dependency must
+resolve inside that directory or to a base-system library, never to `/opt/ros` or the workspace:
+
+```bash
+dir=install/standalone
+for lib in "$dir"/*.so*; do
+  env -i PATH=/usr/bin:/bin LD_LIBRARY_PATH="$dir" ldd "$lib"
+done | grep -E "not found|/opt/ros" && echo "closure is incomplete"
+```
+
+CI runs this check for each distribution (step "Build ros2cs_core standalone closure"), including a
+negative case that removes one library and expects the check to fail.
+
+## Known pitfalls
+
+- **`ldd` in a ROS-sourced shell hides missing libraries.** `LD_LIBRARY_PATH` from `setup.bash`
+  resolves anything the standalone directory lacks. Always check the closure under `env -i`.
+- **zenoh-c lookup on Lyrical.** `zenohc` is installed by `zenoh_cpp_vendor` under
+  `opt/zenoh_cpp_vendor`. Find `zenoh_cpp_vendor` first, then `zenohc` in config mode with that
+  prefix as a hint; a plain `find_package(zenohc)` fails with "zenohc::shared target was not found".
+- **Fast DDS 3 renamed its targets.** Lyrical exports `fastdds`/`fastcdr`; Humble and Jazzy export
+  `fastrtps`. A closure that only looks for `fastrtps` silently drops the Lyrical DDS libraries.
+- **Optional libraries differ per distribution.** A library that only exists on newer
+  distributions (for example `rcl_logging_implementation` on Lyrical) must be collected when
+  found, or the closure check reports it as unresolved.
+- **GitHub Actions container steps default to `sh`.** `read -d ''` and other bash features fail
+  silently in `sh`; set `shell: bash` on steps that use them.
+- **Jazzy CI flake.** sccache occasionally cannot hash a generated `time_s.c`; the job passes on
+  rerun and the failure is unrelated to the change.
