@@ -327,3 +327,38 @@ jobs:
           cat service.log
           cat client.log
           grep -q "Sum = 9" client.log
+
+      - name: Build ros2cs_core standalone closure
+        working-directory: ros2cs_ws
+        run: |
+          # The STANDALONE_BUILD path collects the native closure that ROS2 For Unity ships; the
+          # regular build above does not enter it, so build it into a separate install tree here.
+          apt-get install -y --no-install-recommends patchelf "ros-${{ matrix.distro }}-rmw-cyclonedds-cpp"
+          if [ "${{ matrix.distro }}" = "lyrical" ]; then
+            apt-get install -y --no-install-recommends ros-lyrical-rmw-zenoh-cpp
+          fi
+          . /opt/ros/${{ matrix.distro }}/setup.sh
+          . install/setup.sh
+          colcon build \
+            --packages-select ros2cs_core \
+            --merge-install \
+            --build-base build-standalone \
+            --install-base install-standalone \
+            --event-handlers console_direct+ \
+            --cmake-args -DSTANDALONE_BUILD=ON
+          standalone=install-standalone/standalone
+          ls -1 "$standalone"
+          required="librcl.so librmw_fastrtps_cpp.so libfastcdr.so libddsc.so librmw_cyclonedds_cpp.so"
+          if [ "${{ matrix.distro }}" = "lyrical" ]; then
+            required="$required libfastdds.so librmw_zenoh_cpp.so libzenohc.so"
+          else
+            required="$required libfastrtps.so"
+          fi
+          missing=0
+          for lib in $required; do
+            if ! ls "$standalone/$lib"* >/dev/null 2>&1; then
+              echo "Missing standalone library: $lib"
+              missing=1
+            fi
+          done
+          exit "$missing"

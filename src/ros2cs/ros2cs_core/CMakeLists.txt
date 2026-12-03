@@ -5,6 +5,7 @@
 # - Updated standalone dependency closure and Jazzy runtime build metadata.
 # - Made standalone imported-target lookup fail loudly and versioned DLL sorting natural when supported.
 # - Collected Fast DDS 3 (fastdds/fastcdr targets) and optional iceoryx packages for Linux standalone builds.
+# - Resolved the zenoh-c runtime for standalone builds on Linux as well as Windows.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -388,24 +389,24 @@ if(STANDALONE_BUILD)
 
       # Get rmw_zenoh_cpp and its zenoh-c vendor runtime for distros that ship them (e.g. Lyrical).
       # rmw_zenoh_cpp reuses the FastRTPS typesupport already in the closure; the only new native
-      # libraries are rmw_zenoh_cpp.dll and the self-contained zenohc.dll.
+      # libraries are rmw_zenoh_cpp and the self-contained zenoh-c runtime (zenohc.dll / libzenohc.so).
       if("${_library_name}" STREQUAL "rmw_zenoh_cpp")
         fetch_target_lib(rmw_zenoh_cpp::rmw_zenoh_cpp)
         list(APPEND REQ_STANDALONE_LIBS ${rmw_zenoh_cpp_rmw_zenoh_cpp_LIB_PATH})
         if(NOT TARGET zenohc::shared)
           find_package(zenohc QUIET)
         endif()
-        # zenohc exposes a plain IMPORTED_LOCATION (bin/zenohc.dll), not the per-config
-        # IMPORTED_LOCATION_<CONFIG> that fetch_target_lib expects, so read it directly.
-        set(_zenohc_dll "")
-        if(TARGET zenohc::shared)
-          get_target_property(_zenohc_dll zenohc::shared IMPORTED_LOCATION)
+        if(NOT TARGET zenohc::shared)
+          message(FATAL_ERROR "rmw_zenoh_cpp requested for standalone deploy but the zenohc::shared target was not found")
         endif()
-        if(_zenohc_dll AND NOT "${_zenohc_dll}" STREQUAL "_zenohc_dll-NOTFOUND")
-          list(APPEND REQ_STANDALONE_LIBS ${_zenohc_dll})
-        else()
-          message(FATAL_ERROR "rmw_zenoh_cpp requested for standalone deploy but zenohc.dll (zenohc::shared IMPORTED_LOCATION) was not found")
+        # zenohc exposes a plain IMPORTED_LOCATION (bin/zenohc.dll on Windows), not the per-config
+        # IMPORTED_LOCATION_<CONFIG> that fetch_target_lib expects, so read it first and fall back.
+        get_target_property(zenohc_shared_LIB_PATH zenohc::shared IMPORTED_LOCATION)
+        if(NOT zenohc_shared_LIB_PATH)
+          fetch_target_lib(zenohc::shared)
         endif()
+        message(STATUS "Found standalone target dependency zenohc::shared: ${zenohc_shared_LIB_PATH}")
+        list(APPEND REQ_STANDALONE_LIBS ${zenohc_shared_LIB_PATH})
       endif()
 
       # Get cyclonedds iceoryx dependency for ros2 galaxy (unix only)
