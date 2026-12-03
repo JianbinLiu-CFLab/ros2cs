@@ -330,7 +330,11 @@ jobs:
 
       - name: Build ros2cs_core standalone closure
         working-directory: ros2cs_ws
+        # Container steps default to sh, whose read has no -d; the ELF loop below needs bash.
+        # nounset stays off because the ROS setup scripts read unset optional variables.
+        shell: bash
         run: |
+          set -eo pipefail
           # The STANDALONE_BUILD path collects the native closure that ROS2 For Unity ships; the
           # regular build above does not enter it, so build it into a separate install tree here.
           apt-get install -y --no-install-recommends patchelf "ros-${{ matrix.distro }}-rmw-cyclonedds-cpp"
@@ -381,6 +385,11 @@ jobs:
               echo "==> $lib"
               env -i PATH=/usr/bin:/bin LD_LIBRARY_PATH="$standalone" ldd "$lib"
             done >"$closure_log"
+          if ! grep -q '^==> ' "$closure_log"; then
+            echo "No ELF libraries were inspected in $standalone."
+            exit 1
+          fi
+          echo "Inspected $(grep -c '^==> ' "$closure_log") standalone libraries."
           unresolved=$(awk '/not found/ { print $1 }' "$closure_log" | sort -u)
           downstream=$(echo "$unresolved" | grep '__rosidl_' || true)
           unexpected=$(echo "$unresolved" | grep -v '__rosidl_' | grep -v '^$' || true)
