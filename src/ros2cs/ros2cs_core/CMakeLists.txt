@@ -6,6 +6,7 @@
 # - Made standalone imported-target lookup fail loudly and versioned DLL sorting natural when supported.
 # - Collected Fast DDS 3 (fastdds/fastcdr targets) and optional iceoryx packages for Linux standalone builds.
 # - Resolved the zenoh-c runtime for standalone builds on Linux as well as Windows.
+# - Collected the Fast DDS dynamic typesupport that rmw_fastrtps_cpp links on Linux from Jazzy on.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -349,6 +350,12 @@ if(STANDALONE_BUILD)
         list(APPEND REQ_STANDALONE_LIBS ${fastdds_LIB_PATH} ${fastcdr_LIB_PATH})
       endif()
 
+      # rmw_fastrtps_cpp links the Fast DDS dynamic typesupport from Jazzy on; it only exports a target.
+      if(UNIX AND "${_library_name}" STREQUAL "rosidl_dynamic_typesupport_fastrtps")
+        fetch_target_lib(rosidl_dynamic_typesupport_fastrtps::rosidl_dynamic_typesupport_fastrtps)
+        list(APPEND REQ_STANDALONE_LIBS ${rosidl_dynamic_typesupport_fastrtps_rosidl_dynamic_typesupport_fastrtps_LIB_PATH})
+      endif()
+
       # Get C++ runtime support libraries used by tf2/rclcpp based packages.
       if(UNIX AND "${_library_name}" STREQUAL "class_loader")
         fetch_target_lib(class_loader::class_loader)
@@ -584,6 +591,14 @@ if(STANDALONE_BUILD)
     if(fastdds_FOUND)
       list(REMOVE_ITEM ros2_standalone_libs FastRTPS)
       list(APPEND ros2_standalone_libs fastdds)
+    endif()
+  endif()
+
+  if(UNIX)
+    # Distros before Jazzy have no dynamic typesupport, so collect it only when it is installed.
+    find_package(rosidl_dynamic_typesupport_fastrtps QUIET)
+    if(rosidl_dynamic_typesupport_fastrtps_FOUND)
+      list(APPEND ros2_standalone_libs rosidl_dynamic_typesupport_fastrtps)
     endif()
   endif()
 
