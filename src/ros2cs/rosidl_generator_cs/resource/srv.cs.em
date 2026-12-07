@@ -8,6 +8,7 @@
 @#  - Removed generated finalizers that called native message destroy functions during runtime teardown.
 @#  - Marshalled narrow strings as explicit UTF-8 and rejected null, NUL-containing, unencodable
 @#    and failed string assignments.
+@#  - Loaded the RMW typesupport backend through ros2cs before returning the type support handle.
 @#
 @# Included from rosidl_generator_cs/resource/idl.cs.em
 @#
@@ -463,6 +464,7 @@ public class @(message_class) : @(internals_interface), @(parent_interface)
           throw new ObjectDisposedException(nameof(@(message_class)));
         }
 
+        global::ROS2.TypeSupportBackends.Prepare("@(package_name)");
         return native_get_typesupport();
       }
     }

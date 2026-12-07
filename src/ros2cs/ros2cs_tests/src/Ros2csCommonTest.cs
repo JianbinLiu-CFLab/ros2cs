@@ -5,10 +5,13 @@
 // - Added Windows native-loader registration and extended-length path coverage.
 // - Added NativeLibraryHandle explicit-dispose and finalizer ownership regressions.
 // - Added direct-spin fallback log-severity coverage.
+// - Added Windows exact-load coverage for same-directory dependencies, module identity and bare-name reuse.
+// - Added typesupport backend preload coverage for the RMW map, registered long directories and missing backends.
 
 using System;
 using System.Collections.Concurrent;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -399,10 +402,254 @@ namespace ROS2.Test
             GlobalVariables.RegisterNativeLibraryDirectory(LongPathNativeFixture.Directory);
             var loader = (DllLoadUtils)new DllLoadUtilsWindowsDesktop();
 
-            UnsatisfiedLinkError exception = Assert.Throws<UnsatisfiedLinkError>(
+            NativeLibraryLoadError exception = Assert.Throws<NativeLibraryLoadError>(
                 () => loader.LoadLibraryNoSuffix(libraryStem));
 
             StringAssert.Contains(candidate, exception.Message);
+            Assert.That(exception.CandidatePath, Is.EqualTo(candidate));
+            Assert.That(exception.Stage, Is.EqualTo(NativeLibraryLoadStage.Load));
+            Assert.That(exception.Win32Error, Is.EqualTo(193));
+        }
+
+        [Test]
+        public void WindowsExactLoadResolvesSameDirectoryDependencyAtShortPath()
+        {
+            RequireWindows();
+            string directory = PrepareDependencyFixture(Path.Combine(LongPathNativeFixture.ShortDirectory, "dependency"), true);
+
+            AssertDependentLoadsFromRegisteredDirectory(directory);
+        }
+
+        [Test]
+        public void WindowsExactLoadResolvesSameDirectoryDependencyAtLongPath()
+        {
+            RequireWindows();
+            string directory = PrepareDependencyFixture(Path.Combine(LongPathNativeFixture.Directory, "dependency"), true);
+            Assert.That(Path.Combine(directory, LongPathNativeFixture.DependentFileName).Length, Is.GreaterThan(300));
+
+            AssertDependentLoadsFromRegisteredDirectory(directory);
+        }
+
+        [Test]
+        public void WindowsAbsolutePathCandidateResolvesSameDirectoryDependencyAtLongPath()
+        {
+            RequireWindows();
+            string directory = PrepareDependencyFixture(Path.Combine(LongPathNativeFixture.Directory, "absolute"), true);
+
+            GlobalVariables.SetLoaderSettings(false, "", directory + Path.DirectorySeparatorChar);
+            var loader = (DllLoadUtils)new DllLoadUtilsWindowsDesktop();
+            IntPtr handle = loader.LoadLibraryNoSuffix(LongPathNativeFixture.DependentStem);
+            try
+            {
+                AssertModulePath(handle, Path.Combine(directory, LongPathNativeFixture.DependentFileName));
+            }
+            finally
+            {
+                loader.FreeLibrary(handle);
+            }
+        }
+
+        [Test]
+        public void WindowsBareNameLoadReturnsTheModuleLoadedFromARegisteredDirectory()
+        {
+            RequireWindows();
+            string directory = PrepareRenamedFixture(Path.Combine(LongPathNativeFixture.Directory, "bare-name"), "ros2cs_bare_name_fixture.dll");
+
+            GlobalVariables.RegisterNativeLibraryDirectory(directory);
+            var loader = (DllLoadUtils)new DllLoadUtilsWindowsDesktop();
+            IntPtr exact = loader.LoadLibraryNoSuffix("ros2cs_bare_name_fixture");
+            IntPtr byName = TestNativeMethods.LoadLibraryW("ros2cs_bare_name_fixture.dll");
+            try
+            {
+                Assert.That(byName, Is.EqualTo(exact));
+            }
+            finally
+            {
+                TestNativeMethods.FreeLibrary(byName);
+                loader.FreeLibrary(exact);
+            }
+        }
+
+        [Test]
+        public void WindowsExactLoadRejectsASameNameModuleFromAnotherDirectory()
+        {
+            RequireWindows();
+            const string fileName = "ros2cs_identity_fixture.dll";
+            string first = PrepareRenamedFixture(Path.Combine(LongPathNativeFixture.ShortDirectory, "identity-a"), fileName);
+            string second = PrepareRenamedFixture(Path.Combine(LongPathNativeFixture.ShortDirectory, "identity-b"), fileName);
+
+            GlobalVariables.RegisterNativeLibraryDirectory(first);
+            var loader = (DllLoadUtils)new DllLoadUtilsWindowsDesktop();
+            IntPtr handle = loader.LoadLibraryNoSuffix("ros2cs_identity_fixture");
+            try
+            {
+                GlobalVariables.SetLoaderSettings(false, "", "");
+                GlobalVariables.RegisterNativeLibraryDirectory(second);
+
+                NativeLibraryLoadError exception = Assert.Throws<NativeLibraryLoadError>(
+                    () => loader.LoadLibraryNoSuffix("ros2cs_identity_fixture"));
+
+                Assert.That(exception.Stage, Is.EqualTo(NativeLibraryLoadStage.Identity));
+
+                StringAssert.Contains(Path.Combine(first, fileName), exception.Message);
+                StringAssert.Contains(Path.Combine(second, fileName), exception.Message);
+            }
+            finally
+            {
+                loader.FreeLibrary(handle);
+            }
+        }
+
+        [Test]
+        public void WindowsExactLoadReportsMissingDependencyWithoutFallback()
+        {
+            RequireWindows();
+            string directory = PrepareDependencyFixture(Path.Combine(LongPathNativeFixture.ShortDirectory, "missing-dependency"), false);
+            string candidate = Path.Combine(directory, LongPathNativeFixture.DependentFileName);
+            Assert.That(TestNativeMethods.GetModuleHandleW(LongPathNativeFixture.DependencyFileName), Is.EqualTo(IntPtr.Zero));
+
+            GlobalVariables.RegisterNativeLibraryDirectory(directory);
+            var loader = (DllLoadUtils)new DllLoadUtilsWindowsDesktop();
+
+            NativeLibraryLoadError exception = Assert.Throws<NativeLibraryLoadError>(
+                () => loader.LoadLibraryNoSuffix(LongPathNativeFixture.DependentStem));
+
+            StringAssert.Contains(candidate, exception.Message);
+            Assert.That(exception.Stage, Is.EqualTo(NativeLibraryLoadStage.Load));
+            Assert.That(exception.Win32Error, Is.EqualTo(126));
+        }
+
+        [Test]
+        public void WindowsConcurrentExactLoadsOfOneFileReturnOneModule()
+        {
+            RequireWindows();
+            string directory = PrepareRenamedFixture(Path.Combine(LongPathNativeFixture.Directory, "concurrent-same"), "ros2cs_concurrent_fixture.dll");
+            GlobalVariables.RegisterNativeLibraryDirectory(directory);
+            var loader = (DllLoadUtils)new DllLoadUtilsWindowsDesktop();
+            var handles = new ConcurrentBag<IntPtr>();
+
+            using (var barrier = new Barrier(8))
+            {
+                Task[] tasks = new Task[8];
+                for (int i = 0; i < tasks.Length; i++)
+                {
+                    tasks[i] = Task.Run(() =>
+                    {
+                        barrier.SignalAndWait();
+                        handles.Add(loader.LoadLibraryNoSuffix("ros2cs_concurrent_fixture"));
+                    });
+                }
+                Task.WaitAll(tasks);
+            }
+
+            try
+            {
+                Assert.That(handles, Has.Count.EqualTo(8));
+                Assert.That(handles.Distinct().Count(), Is.EqualTo(1));
+            }
+            finally
+            {
+                foreach (IntPtr handle in handles)
+                {
+                    loader.FreeLibrary(handle);
+                }
+            }
+        }
+
+        [Test]
+        public void WindowsProbeTreatsOnlyFileAndPathNotFoundAsMissing()
+        {
+            Assert.That(DllLoadUtilsWindowsDesktop.IsMissingCandidateError(2), Is.True);
+            Assert.That(DllLoadUtilsWindowsDesktop.IsMissingCandidateError(3), Is.True);
+            Assert.That(DllLoadUtilsWindowsDesktop.IsMissingCandidateError(5), Is.False);
+            Assert.That(DllLoadUtilsWindowsDesktop.IsMissingCandidateError(123), Is.False);
+            Assert.That(DllLoadUtilsWindowsDesktop.IsMissingCandidateError(206), Is.False);
+        }
+
+        [Test]
+        public void WindowsModulePathComparisonIgnoresExtendedPrefixSeparatorsAndCase()
+        {
+            Assert.That(DllLoadUtilsWindowsDesktop.IsSameModulePath(@"\\?\C:\A\b.dll", @"c:/a/B.DLL"), Is.True);
+            Assert.That(DllLoadUtilsWindowsDesktop.IsSameModulePath(@"\\?\UNC\server\share\b.dll", @"\\server\share\b.dll"), Is.True);
+            Assert.That(DllLoadUtilsWindowsDesktop.IsSameModulePath(@"C:\A\b.dll", @"C:\B\b.dll"), Is.False);
+        }
+
+        [Test]
+        public void WindowsExactLoadRejectsARegisteredCandidateThatIsADirectory()
+        {
+            RequireWindows();
+            string directory = Path.Combine(LongPathNativeFixture.ShortDirectory, "directory-candidate");
+            Directory.CreateDirectory(Path.Combine(directory, "ros2cs_directory_candidate.dll"));
+
+            GlobalVariables.RegisterNativeLibraryDirectory(directory);
+            var loader = (DllLoadUtils)new DllLoadUtilsWindowsDesktop();
+
+            NativeLibraryLoadError exception = Assert.Throws<NativeLibraryLoadError>(
+                () => loader.LoadLibraryNoSuffix("ros2cs_directory_candidate"));
+
+            Assert.That(exception.Stage, Is.EqualTo(NativeLibraryLoadStage.Probe));
+        }
+
+        [Test]
+        public void TypeSupportBackendMapFollowsTheRmwDispatch()
+        {
+            Assert.That(TypeSupportBackends.GetBackendLibraryName("rmw_fastrtps_cpp", "pkg"), Is.EqualTo("pkg__rosidl_typesupport_fastrtps_c"));
+            Assert.That(TypeSupportBackends.GetBackendLibraryName("rmw_zenoh_cpp", "pkg"), Is.EqualTo("pkg__rosidl_typesupport_fastrtps_c"));
+            Assert.That(TypeSupportBackends.GetBackendLibraryName("rmw_fastrtps_dynamic_cpp", "pkg"), Is.Null);
+            Assert.That(TypeSupportBackends.GetBackendLibraryName("rmw_cyclonedds_cpp", "pkg"), Is.Null);
+            Assert.That(TypeSupportBackends.GetBackendLibraryName("rmw_unknown", "pkg"), Is.Null);
+        }
+
+        [Test]
+        public void WindowsTypeSupportPrepareLetsABareNameLoadFindABackendInARegisteredLongDirectory()
+        {
+            RequireWindows();
+            const string package = "ros2cs_w2_backend_fixture";
+            const string fileName = package + "__rosidl_typesupport_fastrtps_c.dll";
+            string directory = PrepareRenamedFixture(Path.Combine(LongPathNativeFixture.Directory, "backend"), fileName);
+            Assert.That(Path.Combine(directory, fileName).Length, Is.GreaterThan(300));
+            Assert.That(TestNativeMethods.GetModuleHandleW(fileName), Is.EqualTo(IntPtr.Zero));
+            GlobalVariables.RegisterNativeLibraryDirectory(directory);
+
+            WithRmwImplementation("rmw_fastrtps_cpp", () => TypeSupportBackends.Prepare(package));
+
+            IntPtr byName = TestNativeMethods.LoadLibraryW(fileName);
+            try
+            {
+                Assert.That(byName, Is.Not.EqualTo(IntPtr.Zero));
+                AssertModulePath(byName, Path.Combine(directory, fileName));
+            }
+            finally
+            {
+                TestNativeMethods.FreeLibrary(byName);
+            }
+        }
+
+        [Test]
+        public void WindowsTypeSupportPrepareLoadsNothingForAnRmwWithoutBackend()
+        {
+            RequireWindows();
+            const string package = "ros2cs_w2_cyclone_fixture";
+            const string fileName = package + "__rosidl_typesupport_fastrtps_c.dll";
+            GlobalVariables.RegisterNativeLibraryDirectory(
+                PrepareRenamedFixture(Path.Combine(LongPathNativeFixture.ShortDirectory, "cyclone"), fileName));
+
+            WithRmwImplementation("rmw_cyclonedds_cpp", () => TypeSupportBackends.Prepare(package));
+
+            Assert.That(TestNativeMethods.GetModuleHandleW(fileName), Is.EqualTo(IntPtr.Zero));
+        }
+
+        [Test]
+        public void WindowsTypeSupportPrepareThrowsWhenTheRequiredBackendIsMissing()
+        {
+            RequireWindows();
+            WithRmwImplementation("rmw_zenoh_cpp", () =>
+            {
+                UnsatisfiedLinkError exception = Assert.Throws<UnsatisfiedLinkError>(
+                    () => TypeSupportBackends.Prepare("ros2cs_w2_missing_fixture"));
+                StringAssert.Contains("ros2cs_w2_missing_fixture__rosidl_typesupport_fastrtps_c.dll", exception.Message);
+                Assert.Throws<UnsatisfiedLinkError>(() => TypeSupportBackends.Prepare("ros2cs_w2_missing_fixture"));
+            });
         }
 
         /// <summary>Ensures the finalizer does not invoke a native loader unload.</summary>
@@ -490,9 +737,101 @@ namespace ROS2.Test
             }
         }
 
+        private static void WithRmwImplementation(string identifier, Action action)
+        {
+            string previous = TypeSupportBackends.RmwImplementation;
+            TypeSupportBackends.RmwImplementation = identifier;
+            try
+            {
+                action();
+            }
+            finally
+            {
+                TypeSupportBackends.RmwImplementation = previous;
+            }
+        }
+
         private static string GetTestNativeDirectory(string name)
         {
             return Path.GetFullPath(Path.Combine(Path.GetTempPath(), "ros2cs-native-directory-tests", name));
+        }
+
+        private static string PrepareDependencyFixture(string directory, bool includeDependency)
+        {
+            Directory.CreateDirectory(directory);
+            File.Copy(
+                Path.Combine(LongPathNativeFixture.SourceDirectory, LongPathNativeFixture.DependentFileName),
+                Path.Combine(directory, LongPathNativeFixture.DependentFileName),
+                true);
+            string dependency = Path.Combine(directory, LongPathNativeFixture.DependencyFileName);
+            if (includeDependency)
+            {
+                File.Copy(Path.Combine(LongPathNativeFixture.SourceDirectory, LongPathNativeFixture.DependencyFileName), dependency, true);
+            }
+            else if (File.Exists(dependency))
+            {
+                File.Delete(dependency);
+            }
+            return directory;
+        }
+
+        private static string PrepareRenamedFixture(string directory, string fileName)
+        {
+            Directory.CreateDirectory(directory);
+            File.Copy(
+                Path.Combine(LongPathNativeFixture.SourceDirectory, LongPathNativeFixture.LibraryFileName),
+                Path.Combine(directory, fileName),
+                true);
+            return directory;
+        }
+
+        private static void AssertDependentLoadsFromRegisteredDirectory(string directory)
+        {
+            GlobalVariables.RegisterNativeLibraryDirectory(directory);
+            var loader = (DllLoadUtils)new DllLoadUtilsWindowsDesktop();
+            IntPtr handle = loader.LoadLibraryNoSuffix(LongPathNativeFixture.DependentStem);
+            try
+            {
+                AssertModulePath(handle, Path.Combine(directory, LongPathNativeFixture.DependentFileName));
+                var value = Marshal.GetDelegateForFunctionPointer<FixtureValue>(
+                    loader.GetProcAddress(handle, "ros2cs_long_path_native_dependent_value"));
+                Assert.That(value(), Is.EqualTo(42));
+            }
+            finally
+            {
+                loader.FreeLibrary(handle);
+            }
+        }
+
+        private static void AssertModulePath(IntPtr handle, string expectedPath)
+        {
+            var buffer = new char[32768];
+            uint length = TestNativeMethods.GetModuleFileNameW(handle, buffer, (uint)buffer.Length);
+            Assert.That(length, Is.GreaterThan(0u));
+            string actual = new string(buffer, 0, (int)length);
+            if (actual.StartsWith(@"\\?\", StringComparison.Ordinal))
+            {
+                actual = actual.Substring(4);
+            }
+            Assert.That(actual, Is.EqualTo(expectedPath).IgnoreCase);
+        }
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int FixtureValue();
+
+        private static class TestNativeMethods
+        {
+            [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+            internal static extern IntPtr LoadLibraryW(string fileName);
+
+            [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+            internal static extern bool FreeLibrary(IntPtr handle);
+
+            [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+            internal static extern IntPtr GetModuleHandleW(string moduleName);
+
+            [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+            internal static extern uint GetModuleFileNameW(IntPtr module, [Out] char[] fileName, uint size);
         }
 
         private static string PrepareLongPathFixture()

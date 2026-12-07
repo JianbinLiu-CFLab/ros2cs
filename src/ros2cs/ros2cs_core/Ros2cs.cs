@@ -25,6 +25,7 @@
 //   owned so the next Shutdown resumes it, and Init is rejected until then.
 // - Kept uncertain rcl_shutdown errors in the shutdown result and ignored same-thread reentry.
 // - Rolled back the context through the shutdown state machine when wait-set initialization fails.
+// - Published the RMW identifier to the Windows typesupport backend preload on Init.
 
 using System;
 using System.Linq;
@@ -185,6 +186,7 @@ namespace ROS2
           {
             useDirectSpinFallback = ResolveDirectSpinFallback(out directSpinFallbackReason);
             directSpinFallbackLogged = 0;
+            TypeSupportBackends.RmwImplementation = GetRMWImplementation();
             initialized = true;
           }
           // The context is live either way; a failed Init hands it to the shutdown state machine below.

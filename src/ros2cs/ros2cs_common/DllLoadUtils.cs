@@ -22,6 +22,8 @@
 // - Made native loader settings an atomic snapshot and applied them on macOS.
 // - Added Windows registered native directories and extended-length LoadLibraryW candidates.
 // - Prevented NativeLibraryHandle finalizers from invoking native loader APIs during host shutdown.
+// - Unified Windows exact loads: GetFileAttributesW probe, LoadLibraryExW with LOAD_WITH_ALTERED_SEARCH_PATH,
+//   module identity checks under one loader lock, and structured NativeLibraryLoadError results.
 
 // Based on http://dimitry-i.blogspot.com.es/2013/01/mononet-how-to-dynamically-load-native.html
 
@@ -517,10 +519,37 @@ namespace ROS2
   }
 
   /// <summary>Native library loader for Windows desktop processes.</summary>
+  /// <remarks>
+  /// Exact candidates (absolute path and registered directories) load through one path:
+  /// extended-length name, <c>GetFileAttributesW</c> probe, <c>LoadLibraryExW</c> with
+  /// <c>LOAD_WITH_ALTERED_SEARCH_PATH</c> so same-directory imports resolve from the library's
+  /// own directory, and module identity checks. Bare names keep the default search order.
+  /// All loads through this class are serialized by one lock.
+  /// </remarks>
   public class DllLoadUtilsWindowsDesktop : DllLoadUtils {
+
+    private const uint LoadWithAlteredSearchPath = 0x00000008;
+    private const uint GetModuleHandleExFlagUnchangedRefcount = 0x00000002;
+    private const uint InvalidFileAttributes = 0xFFFFFFFF;
+    private const uint FileAttributeDirectory = 0x00000010;
+    private const int ErrorFileNotFound = 2;
+    private const int ErrorPathNotFound = 3;
 
     [DllImport ("kernel32.dll", EntryPoint = "LoadLibraryW", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
     private static extern IntPtr LoadLibraryW ([MarshalAs(UnmanagedType.LPWStr)] string fileName);
+
+    [DllImport ("kernel32.dll", EntryPoint = "LoadLibraryExW", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+    private static extern IntPtr LoadLibraryExW ([MarshalAs(UnmanagedType.LPWStr)] string fileName, IntPtr file, uint flags);
+
+    [DllImport ("kernel32.dll", EntryPoint = "GetFileAttributesW", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+    private static extern uint GetFileAttributesW ([MarshalAs(UnmanagedType.LPWStr)] string fileName);
+
+    [DllImport ("kernel32.dll", EntryPoint = "GetModuleHandleExW", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetModuleHandleExW (uint flags, [MarshalAs(UnmanagedType.LPWStr)] string moduleName, out IntPtr module);
+
+    [DllImport ("kernel32.dll", EntryPoint = "GetModuleFileNameW", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+    private static extern uint GetModuleFileNameW (IntPtr module, [Out] char[] fileName, uint size);
 
     [DllImport ("kernel32.dll", SetLastError = true, ExactSpelling = true)]
     private static extern int FreeLibrary (IntPtr handle);
@@ -531,23 +560,7 @@ namespace ROS2
     private static string preloadedLibraryKey = "";
     private static NativeLibraryHandle preloadedLibraryHandle = null;
     private static readonly object preloadMutex = new object();
-
-    private static string LastLoadErrorMessage(string libraryName)
-    {
-      int errorCode = Marshal.GetLastWin32Error();
-      return libraryName + ": Win32 error " + errorCode + " (" + new Win32Exception(errorCode).Message + ")";
-    }
-
-    private IntPtr LoadExactLibrary(string libraryName)
-    {
-      Ros2csLogger.GetInstance().LogDebug(() => "Loading library: " + libraryName);
-      IntPtr ptr = LoadLibraryW(libraryName);
-      if (ptr == IntPtr.Zero)
-      {
-        throw new UnsatisfiedLinkError(LastLoadErrorMessage(libraryName));
-      }
-      return ptr;
-    }
+    private static readonly object loadMutex = new object();
 
     private IntPtr LoadLibraryByName(string libraryName)
     {
@@ -588,39 +601,162 @@ namespace ROS2
       }
     }
 
-    private IntPtr LoadWithFallback(string libraryName, GlobalVariables.Snapshot settings)
+    private static IntPtr LoadWithFallback(string libraryName, GlobalVariables.Snapshot settings)
     {
       if (!String.IsNullOrEmpty(settings.AbsolutePath))
       {
-        string libraryPath = ApplyAbsolutePath(settings.AbsolutePath, libraryName);
-        if (File.Exists(libraryPath))
+        string candidate = ToExtendedLengthPath(Path.GetFullPath(ApplyAbsolutePath(settings.AbsolutePath, libraryName)));
+        if (ProbeCandidate(candidate))
         {
-          return LoadExactLibrary(libraryPath);
+          return LoadExactLibrary(candidate);
         }
-
-        IntPtr ptr = LoadLibraryW(libraryPath);
-        if (ptr != IntPtr.Zero)
-        {
-          return ptr;
-        }
-
-        int errorCode = Marshal.GetLastWin32Error();
-        Ros2csLogger.GetInstance().LogDebug(() => "Could not find " + libraryPath + ": Win32 error " + errorCode + ". Fallback to " + libraryName);
+        Ros2csLogger.GetInstance().LogDebug(() => "Could not find " + candidate + ". Fallback to " + libraryName);
       }
 
       foreach (string directory in settings.RegisteredNativeLibraryDirectories)
       {
-        string candidatePath = BuildRegisteredLibraryPath(directory, libraryName);
-        if (!File.Exists(candidatePath))
+        string candidate = BuildRegisteredLibraryPath(directory, libraryName);
+        if (ProbeCandidate(candidate))
         {
-          continue;
+          // An existing exact candidate must either load or fail visibly; never fall back to a same-name DLL.
+          return LoadExactLibrary(candidate);
         }
-
-        // An existing exact candidate must either load or fail visibly; never fall back to a same-name DLL.
-        return LoadExactLibrary(candidatePath);
       }
 
-      return LoadExactLibrary(libraryName);
+      return LoadByName(libraryName);
+    }
+
+    /// <summary>Whether a <c>GetFileAttributesW</c> error means the candidate does not exist.</summary>
+    internal static bool IsMissingCandidateError(int win32Error)
+    {
+      return win32Error == ErrorFileNotFound || win32Error == ErrorPathNotFound;
+    }
+
+    /// <summary>Returns true for an existing file, false for a missing one, and throws for any other probe result.</summary>
+    private static bool ProbeCandidate(string candidatePath)
+    {
+      uint attributes = GetFileAttributesW(candidatePath);
+      if (attributes == InvalidFileAttributes)
+      {
+        int error = Marshal.GetLastWin32Error();
+        if (IsMissingCandidateError(error))
+        {
+          return false;
+        }
+        throw new NativeLibraryLoadError(candidatePath, NativeLibraryLoadStage.Probe, error);
+      }
+      if ((attributes & FileAttributeDirectory) != 0)
+      {
+        throw new NativeLibraryLoadError(candidatePath, NativeLibraryLoadStage.Probe, 0, "the candidate is a directory");
+      }
+      return true;
+    }
+
+    /// <summary>
+    /// Load one exact extended-length path and verify that the process holds exactly this module
+    /// under its file name.
+    /// </summary>
+    private static IntPtr LoadExactLibrary(string candidatePath)
+    {
+      string moduleName = GetFileName(candidatePath);
+      lock (loadMutex)
+      {
+        string loadedPath = GetLoadedModulePath(moduleName);
+        if (loadedPath != null && !IsSameModulePath(loadedPath, candidatePath))
+        {
+          throw new NativeLibraryLoadError(candidatePath, NativeLibraryLoadStage.Identity, 0,
+            "a module named " + moduleName + " is already loaded from " + loadedPath +
+            "; remove the conflicting library or restart the process");
+        }
+
+        Ros2csLogger.GetInstance().LogDebug(() => "Loading library: " + candidatePath);
+        IntPtr handle = LoadLibraryExW(candidatePath, IntPtr.Zero, LoadWithAlteredSearchPath);
+        if (handle == IntPtr.Zero)
+        {
+          throw new NativeLibraryLoadError(candidatePath, NativeLibraryLoadStage.Load, Marshal.GetLastWin32Error());
+        }
+
+        string actualPath = GetModulePath(handle);
+        IntPtr byName;
+        bool nameResolves = GetModuleHandleExW(GetModuleHandleExFlagUnchangedRefcount, moduleName, out byName);
+        if (!IsSameModulePath(actualPath, candidatePath) || !nameResolves || byName != handle)
+        {
+          FreeLibrary(handle);
+          throw new NativeLibraryLoadError(candidatePath, NativeLibraryLoadStage.Identity, 0,
+            "the loaded module resolved to " + actualPath + " and the name " + moduleName +
+            (nameResolves ? " resolves to another module" : " does not resolve"));
+        }
+        return handle;
+      }
+    }
+
+    private static IntPtr LoadByName(string libraryName)
+    {
+      lock (loadMutex)
+      {
+        Ros2csLogger.GetInstance().LogDebug(() => "Loading library: " + libraryName);
+        IntPtr handle = LoadLibraryW(libraryName);
+        if (handle == IntPtr.Zero)
+        {
+          int errorCode = Marshal.GetLastWin32Error();
+          throw new UnsatisfiedLinkError(libraryName + ": Win32 error " + errorCode + " (" + new Win32Exception(errorCode).Message + ")");
+        }
+        return handle;
+      }
+    }
+
+    private static string GetLoadedModulePath(string moduleName)
+    {
+      IntPtr module;
+      if (!GetModuleHandleExW(GetModuleHandleExFlagUnchangedRefcount, moduleName, out module))
+      {
+        return null;
+      }
+      return GetModulePath(module);
+    }
+
+    private static string GetModulePath(IntPtr module)
+    {
+      for (uint capacity = 260; capacity <= 65536; capacity *= 2)
+      {
+        var buffer = new char[capacity];
+        uint length = GetModuleFileNameW(module, buffer, capacity);
+        if (length == 0)
+        {
+          throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+        if (length < capacity)
+        {
+          return new string(buffer, 0, (int)length);
+        }
+      }
+      throw new PathTooLongException("Module path exceeds 65536 characters.");
+    }
+
+    /// <summary>Compare two module paths, ignoring extended-length prefixes, separators and case.</summary>
+    internal static bool IsSameModulePath(string left, string right)
+    {
+      return String.Equals(StripExtendedLengthPrefix(left), StripExtendedLengthPrefix(right), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string StripExtendedLengthPrefix(string path)
+    {
+      string normalized = path.Replace('/', '\\');
+      if (normalized.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+      {
+        return @"\\" + normalized.Substring(8);
+      }
+      if (normalized.StartsWith(@"\\?\", StringComparison.Ordinal))
+      {
+        return normalized.Substring(4);
+      }
+      return normalized;
+    }
+
+    private static string GetFileName(string path)
+    {
+      int separator = path.LastIndexOfAny(new[] { '\\', '/' });
+      return separator < 0 ? path : path.Substring(separator + 1);
     }
 
     /// <summary>
