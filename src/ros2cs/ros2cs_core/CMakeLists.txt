@@ -8,6 +8,7 @@
 # - Resolved the zenoh-c runtime for standalone builds on Linux as well as Windows.
 # - Collected the Fast DDS dynamic typesupport that rmw_fastrtps_cpp links on Linux from Jazzy on.
 # - Collected the Lyrical rcl_logging_implementation and rosidl_buffer_backend_registry runtimes on Linux.
+# - Shipped the Windows VC++ runtime from the build toolset's redist instead of the older ROS copy.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -639,10 +640,26 @@ if(STANDALONE_BUILD)
     get_standalone_third_party_dependencies(openssl_ssl libssl-3-x64.dll libssl-1_1-x64.dll)
     get_standalone_third_party_dependencies(openssl_crypto libcrypto-3-x64.dll libcrypto-1_1-x64.dll)
 
+    # The VC++ runtime must be at least as new as the toolset that built the shipped binaries.
+    # The ROS install carries an older one, so take it from the active toolset's redist directory.
+    if(NOT DEFINED ENV{VCToolsRedistDir})
+      message(FATAL_ERROR "VCToolsRedistDir is not set; build from a Visual Studio developer environment.")
+    endif()
+    file(TO_CMAKE_PATH "$ENV{VCToolsRedistDir}" _vc_redist_dir)
+    file(GLOB _vc_crt_dir LIST_DIRECTORIES true "${_vc_redist_dir}/x64/Microsoft.VC*.CRT")
+    list(LENGTH _vc_crt_dir _vc_crt_dir_count)
+    if(NOT _vc_crt_dir_count EQUAL 1)
+      message(FATAL_ERROR "Expected one x64 Microsoft.VC*.CRT directory in ${_vc_redist_dir}, found: ${_vc_crt_dir}")
+    endif()
+    foreach(_vc_crt_lib msvcp140.dll vcruntime140.dll vcruntime140_1.dll)
+      if(NOT EXISTS "${_vc_crt_dir}/${_vc_crt_lib}")
+        message(FATAL_ERROR "Missing ${_vc_crt_lib} in ${_vc_crt_dir}")
+      endif()
+      message(STATUS "Found VC++ runtime ${_vc_crt_lib}: ${_vc_crt_dir}/${_vc_crt_lib}")
+      list(APPEND REQ_THIRD_PARTY_STANDALONE_LIBS "${_vc_crt_dir}/${_vc_crt_lib}")
+    endforeach()
+
     set(third_party_standalone_libs
-      msvcp140.dll
-      vcruntime140.dll
-      vcruntime140_1.dll
       yaml.dll
       yaml-cpp.dll
       spdlog.dll

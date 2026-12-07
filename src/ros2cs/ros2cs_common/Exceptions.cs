@@ -4,6 +4,7 @@
 //
 // Modifications by Jianbin Liu:
 // - Audited exception definitions for Jazzy lifecycle/error-path hardening.
+// - Added NativeLibraryLoadError with candidate path, stage and Win32 error for Windows exact loads.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -18,6 +19,7 @@
 // limitations under the License.
 
 using System;
+using System.ComponentModel;
 using System.Runtime.Serialization;
 
 namespace ROS2
@@ -29,6 +31,50 @@ namespace ROS2
       public UnsatisfiedLinkException (string message) : base (message) { }
       public UnsatisfiedLinkException (string message, System.Exception inner) : base (message, inner) { }
       protected UnsatisfiedLinkException(SerializationInfo info, StreamingContext context) : base(info, context) { }
+    }
+
+    /// <summary>Stage of a Windows exact-path native library load.</summary>
+    public enum NativeLibraryLoadStage {
+      /// <summary>Checking whether the candidate file exists.</summary>
+      Probe,
+      /// <summary>Loading the existing candidate, including its imports.</summary>
+      Load,
+      /// <summary>Verifying that the process holds exactly this module under its file name.</summary>
+      Identity
+    }
+
+    /// <summary>
+    /// Windows exact-path native library load failure. Win32 error 126 at <see cref="NativeLibraryLoadStage.Load"/>
+    /// means an import of an existing candidate is missing, not the candidate itself.
+    /// </summary>
+    [Serializable]
+    public class NativeLibraryLoadError : UnsatisfiedLinkError {
+      /// <summary>Exact candidate path, extended-length form.</summary>
+      public string CandidatePath { get; }
+      /// <summary>Stage that failed.</summary>
+      public NativeLibraryLoadStage Stage { get; }
+      /// <summary>Win32 error code, or 0 when the failure is not a Win32 error.</summary>
+      public int Win32Error { get; }
+
+      public NativeLibraryLoadError (string candidatePath, NativeLibraryLoadStage stage, int win32Error, string detail = null)
+        : base (FormatMessage (candidatePath, stage, win32Error, detail)) {
+        CandidatePath = candidatePath;
+        Stage = stage;
+        Win32Error = win32Error;
+      }
+
+      protected NativeLibraryLoadError(SerializationInfo info, StreamingContext context) : base(info, context) { }
+
+      private static string FormatMessage (string candidatePath, NativeLibraryLoadStage stage, int win32Error, string detail) {
+        string message = candidatePath + ": " + stage + " failed";
+        if (win32Error != 0) {
+          message += ": Win32 error " + win32Error + " (" + new Win32Exception(win32Error).Message + ")";
+        }
+        if (!String.IsNullOrEmpty(detail)) {
+          message += ": " + detail;
+        }
+        return message;
+      }
     }
 
     /// <summary>

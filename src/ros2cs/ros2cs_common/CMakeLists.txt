@@ -37,6 +37,7 @@ set(CS_INTERFACES
   Exceptions.cs
   Ros2csLogger.cs
   MessageInternals.cs
+  TypeSupportBackends.cs
   Benchmark.cs
   interfaces/IExtendedDisposable.cs
   properties/AssemblyInfo.cs

@@ -183,6 +183,41 @@ namespace ROS2.Test
         }
 
         [Test]
+        public void InitFailureAfterWaitSetRollsBackContextAndWaitSetAndAllowsRetry()
+        {
+            Ros2cs.Shutdown();
+            // Counts: [0] init completion, [1] rcl_shutdown, [2] rcl_context_fini decisions.
+            int[] calls = new int[3];
+            NativeLifecycleFaultInjection.Hook = (call, owner) =>
+            {
+                if (call == NativeLifecycleCall.InitCompletion)
+                {
+                    return calls[0]++ == 0 ? NativeLifecycleFault.FailBeforeNativeCall : NativeLifecycleFault.None;
+                }
+                if (call == NativeLifecycleCall.Shutdown)
+                {
+                    calls[1]++;
+                }
+                if (call == NativeLifecycleCall.ContextFini)
+                {
+                    calls[2]++;
+                }
+                return NativeLifecycleFault.None;
+            };
+
+            Assert.Throws<InvalidOperationException>(() => Ros2cs.Init(), "a clean rollback rethrows the original Init error");
+            Assert.That(Ros2cs.Ok(), Is.False);
+            Assert.That(Ros2cs.GetWaitSetForTests(), Is.Null, "the rollback disposes the wait set it created");
+            Assert.That(calls[1], Is.EqualTo(1));
+            Assert.That(calls[2], Is.EqualTo(1));
+            Assert.That(Ros2cs.TryShutdown(out _), Is.EqualTo(NativeReleaseResult.AlreadyReleased));
+
+            Ros2cs.Init();
+            Assert.That(Ros2cs.Ok(), Is.True);
+            Assert.That(calls[0], Is.EqualTo(2));
+        }
+
+        [Test]
         public void InitRollbackShutdownRejectionKeepsContextOwnedUntilShutdownResumes()
         {
             Ros2cs.Shutdown();

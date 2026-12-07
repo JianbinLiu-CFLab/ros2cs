@@ -14,6 +14,7 @@
 
 // Modifications by Jianbin Liu:
 // - Provides the CMake-generated long-path native test fixture location.
+// - Added the short-path directory and same-directory dependency fixture names.
 
 namespace ROS2.Test
 {
@@ -24,5 +25,9 @@ namespace ROS2.Test
         internal const string ExtendedDirectory = @"\\?\@ROS2CS_LONG_PATH_NATIVE_FIXTURE_DIRECTORY@";
         internal const string LibraryStem = "@ROS2CS_LONG_PATH_NATIVE_FIXTURE_LIBRARY_STEM@";
         internal const string LibraryFileName = "@ROS2CS_LONG_PATH_NATIVE_FIXTURE_LIBRARY_STEM@.dll";
+        internal const string ShortDirectory = @"@ROS2CS_SHORT_PATH_NATIVE_FIXTURE_DIRECTORY@";
+        internal const string DependencyFileName = "@ROS2CS_NATIVE_DEPENDENCY_FIXTURE_LIBRARY_STEM@.dll";
+        internal const string DependentStem = "@ROS2CS_NATIVE_DEPENDENT_FIXTURE_LIBRARY_STEM@";
+        internal const string DependentFileName = "@ROS2CS_NATIVE_DEPENDENT_FIXTURE_LIBRARY_STEM@.dll";
     }
 }

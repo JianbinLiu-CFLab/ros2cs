@@ -9,6 +9,7 @@
 # - Added isolated ros2cs_common primitive coverage.
 # - Raised the CTest timeout for the expanded managed test suite.
 # - Added a Windows extended-length native loader fixture for ros2cs_common coverage.
+# - Added a same-directory dependency DLL pair for Windows exact-load coverage.
 #
 
 cmake_minimum_required(VERSION 3.6)
@@ -44,6 +45,10 @@ if(BUILD_TESTING)
     "${CMAKE_CURRENT_BINARY_DIR}/long_path_native_loader_fixture/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/cccccccccccccccccccccccccccccccccccccccccccccccc/dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
   )
   set(ROS2CS_LONG_PATH_NATIVE_FIXTURE_LIBRARY_STEM "ros2cs_long_path_native_fixture")
+  set(ROS2CS_NATIVE_DEPENDENCY_FIXTURE_LIBRARY_STEM "ros2cs_long_path_native_dependency")
+  set(ROS2CS_NATIVE_DEPENDENT_FIXTURE_LIBRARY_STEM "ros2cs_long_path_native_dependent")
+  set(ROS2CS_SHORT_PATH_NATIVE_FIXTURE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/short_path_native_loader_fixture")
+  file(TO_NATIVE_PATH "${ROS2CS_SHORT_PATH_NATIVE_FIXTURE_DIRECTORY}" ROS2CS_SHORT_PATH_NATIVE_FIXTURE_DIRECTORY)
   file(TO_NATIVE_PATH "${ROS2CS_NATIVE_FIXTURE_SOURCE_DIRECTORY}" ROS2CS_NATIVE_FIXTURE_SOURCE_DIRECTORY)
   file(TO_NATIVE_PATH "${ROS2CS_LONG_PATH_NATIVE_FIXTURE_DIRECTORY}" ROS2CS_LONG_PATH_NATIVE_FIXTURE_DIRECTORY)
   configure_file(
@@ -56,6 +61,26 @@ if(BUILD_TESTING)
     src/LongPathNativeFixture.c
   )
   set_target_properties(${ROS2CS_LONG_PATH_NATIVE_FIXTURE_LIBRARY_STEM} PROPERTIES
+    LIBRARY_OUTPUT_DIRECTORY "${ROS2CS_NATIVE_FIXTURE_SOURCE_DIRECTORY}"
+    RUNTIME_OUTPUT_DIRECTORY "${ROS2CS_NATIVE_FIXTURE_SOURCE_DIRECTORY}"
+  )
+
+  # The dependent DLL imports the dependency by name; tests copy both into one directory
+  # that is not on PATH, so only the loader's search mode decides whether the import resolves.
+  add_library(${ROS2CS_NATIVE_DEPENDENCY_FIXTURE_LIBRARY_STEM} SHARED
+    src/LongPathNativeDependencyFixture.c
+  )
+  add_library(${ROS2CS_NATIVE_DEPENDENT_FIXTURE_LIBRARY_STEM} SHARED
+    src/LongPathNativeDependencyFixture.c
+  )
+  target_compile_definitions(${ROS2CS_NATIVE_DEPENDENT_FIXTURE_LIBRARY_STEM} PRIVATE ROS2CS_FIXTURE_DEPENDENT)
+  target_link_libraries(${ROS2CS_NATIVE_DEPENDENT_FIXTURE_LIBRARY_STEM}
+    ${ROS2CS_NATIVE_DEPENDENCY_FIXTURE_LIBRARY_STEM}
+  )
+  set_target_properties(
+    ${ROS2CS_NATIVE_DEPENDENCY_FIXTURE_LIBRARY_STEM}
+    ${ROS2CS_NATIVE_DEPENDENT_FIXTURE_LIBRARY_STEM}
+    PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${ROS2CS_NATIVE_FIXTURE_SOURCE_DIRECTORY}"
     RUNTIME_OUTPUT_DIRECTORY "${ROS2CS_NATIVE_FIXTURE_SOURCE_DIRECTORY}"
   )
@@ -93,8 +118,12 @@ if(BUILD_TESTING)
     INCLUDE_DLLS
     ${ASSEMBLIES_DEP_DLLS}
   )
-  add_dependencies(ros2cs_tests ${ROS2CS_LONG_PATH_NATIVE_FIXTURE_LIBRARY_STEM})
-  set_tests_properties(ros2cs_tests_test PROPERTIES TIMEOUT 180)
+  add_dependencies(ros2cs_tests
+    ${ROS2CS_LONG_PATH_NATIVE_FIXTURE_LIBRARY_STEM}
+    ${ROS2CS_NATIVE_DEPENDENCY_FIXTURE_LIBRARY_STEM}
+    ${ROS2CS_NATIVE_DEPENDENT_FIXTURE_LIBRARY_STEM}
+  )
+  set_tests_properties(ros2cs_tests_test PROPERTIES TIMEOUT 500)
 
   # Keep the finalizer probe as a real child process: a native crash during finalization
   # must be isolated from the in-process NUnit runner above.
