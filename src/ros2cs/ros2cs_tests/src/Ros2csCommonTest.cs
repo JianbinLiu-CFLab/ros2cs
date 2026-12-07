@@ -7,6 +7,7 @@
 // - Added direct-spin fallback log-severity coverage.
 // - Added Windows exact-load coverage for same-directory dependencies, module identity and bare-name reuse.
 // - Added typesupport backend preload coverage for the RMW map, registered long directories and missing backends.
+// - Added loader log-callback lock and module reference-count regressions.
 
 using System;
 using System.Collections.Concurrent;
@@ -650,6 +651,57 @@ namespace ROS2.Test
                 StringAssert.Contains("ros2cs_w2_missing_fixture__rosidl_typesupport_fastrtps_c.dll", exception.Message);
                 Assert.Throws<UnsatisfiedLinkError>(() => TypeSupportBackends.Prepare("ros2cs_w2_missing_fixture"));
             });
+        }
+
+        [Test]
+        public void WindowsLoaderLogCallbacksRunOutsideTheLoaderAndBackendLocks()
+        {
+            RequireWindows();
+            const string package = "ros2cs_w2_reentry_fixture";
+            GlobalVariables.RegisterNativeLibraryDirectory(PrepareRenamedFixture(
+                Path.Combine(LongPathNativeFixture.ShortDirectory, "reentry"),
+                package + "__rosidl_typesupport_fastrtps_c.dll"));
+            var loader = (DllLoadUtils)new DllLoadUtilsWindowsDesktop();
+            int callbacks = 0;
+            bool otherThreadFinished = false;
+            Ros2csLogger.SetCallback(LogLevel.DEBUG, message =>
+            {
+                if (!((string)message).Contains("Loading library: ") || Interlocked.Increment(ref callbacks) != 1)
+                {
+                    return;
+                }
+                // Another thread takes the backend lock and the loader lock; it must not wait for this callback.
+                Task other = Task.Run(() =>
+                {
+                    _ = TypeSupportBackends.RmwImplementation;
+                    loader.FreeLibrary(loader.LoadLibraryNoSuffix("kernel32"));
+                });
+                otherThreadFinished = other.Wait(TimeSpan.FromSeconds(10));
+            });
+
+            WithRmwImplementation("rmw_fastrtps_cpp", () => TypeSupportBackends.Prepare(package));
+
+            Assert.That(callbacks, Is.GreaterThanOrEqualTo(1));
+            Assert.That(otherThreadFinished, Is.True, "a loader log callback ran while a loader lock was held");
+        }
+
+        [Test]
+        public void WindowsExactLoadKeepsModuleReferenceCountsPaired()
+        {
+            RequireWindows();
+            const string fileName = "ros2cs_refcount_fixture.dll";
+            GlobalVariables.RegisterNativeLibraryDirectory(
+                PrepareRenamedFixture(Path.Combine(LongPathNativeFixture.ShortDirectory, "refcount"), fileName));
+            var loader = (DllLoadUtils)new DllLoadUtilsWindowsDesktop();
+
+            IntPtr first = loader.LoadLibraryNoSuffix("ros2cs_refcount_fixture");
+            IntPtr second = loader.LoadLibraryNoSuffix("ros2cs_refcount_fixture");
+            Assert.That(second, Is.EqualTo(first));
+            loader.FreeLibrary(first);
+            loader.FreeLibrary(second);
+
+            Assert.That(TestNativeMethods.GetModuleHandleW(fileName), Is.EqualTo(IntPtr.Zero),
+                "the identity check must release the module reference it takes");
         }
 
         /// <summary>Ensures the finalizer does not invoke a native loader unload.</summary>

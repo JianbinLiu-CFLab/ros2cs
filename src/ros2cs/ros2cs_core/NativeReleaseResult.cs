@@ -53,7 +53,10 @@ namespace ROS2
     NodeFini,
     Shutdown,
     ContextFini,
-    WaitSetInit
+    WaitSetInit,
+
+    /// <summary>Managed Init steps after the wait set exists (spin mode, RMW identifier).</summary>
+    InitCompletion
   }
 
   /// <summary>How an injected fault relates to the real native call.</summary>

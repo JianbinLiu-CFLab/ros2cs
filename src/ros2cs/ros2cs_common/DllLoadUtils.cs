@@ -24,6 +24,7 @@
 // - Prevented NativeLibraryHandle finalizers from invoking native loader APIs during host shutdown.
 // - Unified Windows exact loads: GetFileAttributesW probe, LoadLibraryExW with LOAD_WITH_ALTERED_SEARCH_PATH,
 //   module identity checks under one loader lock, and structured NativeLibraryLoadError results.
+// - Ran logger callbacks outside the Windows loader lock and held a module reference during identity checks.
 
 // Based on http://dimitry-i.blogspot.com.es/2013/01/mononet-how-to-dynamically-load-native.html
 
@@ -659,6 +660,8 @@ namespace ROS2
     private static IntPtr LoadExactLibrary(string candidatePath)
     {
       string moduleName = GetFileName(candidatePath);
+      // Logger callbacks are application code, so they never run under the loader lock.
+      Ros2csLogger.GetInstance().LogDebug(() => "Loading library: " + candidatePath);
       lock (loadMutex)
       {
         string loadedPath = GetLoadedModulePath(moduleName);
@@ -669,32 +672,42 @@ namespace ROS2
             "; remove the conflicting library or restart the process");
         }
 
-        Ros2csLogger.GetInstance().LogDebug(() => "Loading library: " + candidatePath);
         IntPtr handle = LoadLibraryExW(candidatePath, IntPtr.Zero, LoadWithAlteredSearchPath);
         if (handle == IntPtr.Zero)
         {
           throw new NativeLibraryLoadError(candidatePath, NativeLibraryLoadStage.Load, Marshal.GetLastWin32Error());
         }
 
-        string actualPath = GetModulePath(handle);
-        IntPtr byName;
-        bool nameResolves = GetModuleHandleExW(GetModuleHandleExFlagUnchangedRefcount, moduleName, out byName);
-        if (!IsSameModulePath(actualPath, candidatePath) || !nameResolves || byName != handle)
+        bool verified = false;
+        try
         {
-          FreeLibrary(handle);
-          throw new NativeLibraryLoadError(candidatePath, NativeLibraryLoadStage.Identity, 0,
-            "the loaded module resolved to " + actualPath + " and the name " + moduleName +
-            (nameResolves ? " resolves to another module" : " does not resolve"));
+          string actualPath = GetModulePath(handle);
+          IntPtr byName;
+          bool nameResolves = GetModuleHandleExW(GetModuleHandleExFlagUnchangedRefcount, moduleName, out byName);
+          if (!IsSameModulePath(actualPath, candidatePath) || !nameResolves || byName != handle)
+          {
+            throw new NativeLibraryLoadError(candidatePath, NativeLibraryLoadStage.Identity, 0,
+              "the loaded module resolved to " + actualPath + " and the name " + moduleName +
+              (nameResolves ? " resolves to another module" : " does not resolve"));
+          }
+          verified = true;
+          return handle;
         }
-        return handle;
+        finally
+        {
+          if (!verified)
+          {
+            FreeLibrary(handle);
+          }
+        }
       }
     }
 
     private static IntPtr LoadByName(string libraryName)
     {
+      Ros2csLogger.GetInstance().LogDebug(() => "Loading library: " + libraryName);
       lock (loadMutex)
       {
-        Ros2csLogger.GetInstance().LogDebug(() => "Loading library: " + libraryName);
         IntPtr handle = LoadLibraryW(libraryName);
         if (handle == IntPtr.Zero)
         {
@@ -708,11 +721,19 @@ namespace ROS2
     private static string GetLoadedModulePath(string moduleName)
     {
       IntPtr module;
-      if (!GetModuleHandleExW(GetModuleHandleExFlagUnchangedRefcount, moduleName, out module))
+      // Take a reference so another thread's FreeLibrary cannot unload the module while its path is read.
+      if (!GetModuleHandleExW(0, moduleName, out module))
       {
         return null;
       }
-      return GetModulePath(module);
+      try
+      {
+        return GetModulePath(module);
+      }
+      finally
+      {
+        FreeLibrary(module);
+      }
     }
 
     private static string GetModulePath(IntPtr module)

@@ -26,6 +26,7 @@
 // - Kept uncertain rcl_shutdown errors in the shutdown result and ignored same-thread reentry.
 // - Rolled back the context through the shutdown state machine when wait-set initialization fails.
 // - Published the RMW identifier to the Windows typesupport backend preload on Init.
+// - Kept every Init step after rclcs_init under the rollback.
 
 using System;
 using System.Linq;
@@ -168,35 +169,37 @@ namespace ROS2
             "Ros2cs cannot initialize while a previous shutdown still owns the native context; call Shutdown again first.");
         }
 
-        Exception waitSetError = null;
+        Exception initError = null;
         lock (contextMutex)
         {
           default_allocator = NativeRcl.rcutils_get_default_allocator();
           global_context = NativeRcl.rcl_get_zero_initialized_context();
           Utils.CheckReturnEnum(NativeRclInterface.rclcs_init(ref global_context, default_allocator));
+          // Every step after rclcs_init runs under the rollback, so a failure never leaves a live context unowned.
           try
           {
             WaitSet = new WaitSet(ref global_context, default_allocator);
-          }
-          catch (Exception e)
-          {
-            waitSetError = e;
-          }
-          if (waitSetError == null)
-          {
+            if (NativeLifecycleFaultInjection.Decide(NativeLifecycleCall.InitCompletion, null) != NativeLifecycleFault.None)
+            {
+              throw new InvalidOperationException("Injected failure after the wait set was created.");
+            }
             useDirectSpinFallback = ResolveDirectSpinFallback(out directSpinFallbackReason);
             directSpinFallbackLogged = 0;
             TypeSupportBackends.RmwImplementation = GetRMWImplementation();
             initialized = true;
           }
+          catch (Exception e)
+          {
+            initError = e;
+          }
           // The context is live either way; a failed Init hands it to the shutdown state machine below.
           contextFinalized = false;
         }
-        if (waitSetError != null)
+        if (initError != null)
         {
           // Outside contextMutex: the shutdown path takes waitSetMutex, which ranks after Ros2cs.mutex
           // but must not be taken under the contextMutex leaf.
-          RollBackFailedInit(waitSetError);
+          RollBackFailedInit(initError);
         }
         lastShutdownResult = NativeReleaseResult.AlreadyReleased;
         lastShutdownError = null;

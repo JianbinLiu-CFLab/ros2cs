@@ -74,6 +74,9 @@ namespace ROS2
     [EditorBrowsable(EditorBrowsableState.Never)]
     public static void Prepare(string packageName)
     {
+      DllLoadUtils windowsLoader;
+      string identifier;
+      string library;
       lock (mutex)
       {
         if (loader == null)
@@ -85,20 +88,33 @@ namespace ROS2
           return;
         }
 
-        string identifier = rmwImplementation;
-        string library = identifier == null ? null : GetBackendLibraryName(identifier, packageName);
-        if (library == null)
-        {
-          Ros2csLogger.GetInstance().LogDebug(() =>
-            "No typesupport backend preload for package " + packageName + " with RMW " + (identifier ?? "<unknown>"));
-          return;
-        }
-        if (loadedBackends.ContainsKey(library))
+        windowsLoader = loader;
+        identifier = rmwImplementation;
+        library = identifier == null ? null : GetBackendLibraryName(identifier, packageName);
+        if (library != null && loadedBackends.ContainsKey(library))
         {
           return;
         }
-        loadedBackends[library] = NativeLibraryHandle.LoadLibraryNoSuffix(loader, library);
       }
+
+      // The load and its logger callbacks run outside the lock; the loader serializes the native load itself.
+      if (library == null)
+      {
+        Ros2csLogger.GetInstance().LogDebug(() =>
+          "No typesupport backend preload for package " + packageName + " with RMW " + (identifier ?? "<unknown>"));
+        return;
+      }
+      NativeLibraryHandle handle = NativeLibraryHandle.LoadLibraryNoSuffix(windowsLoader, library);
+      lock (mutex)
+      {
+        if (!loadedBackends.ContainsKey(library))
+        {
+          loadedBackends[library] = handle;
+          return;
+        }
+      }
+      // Another thread stored the same module first; release this extra reference.
+      handle.Dispose();
     }
   }
 }
