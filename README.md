@@ -28,7 +28,7 @@ stable, reproducible pin:
 
 ```text
 https://github.com/JianbinLiu-CFLab/ros2cs.git
-version: v1.0.0-rc.1
+version: v1.0.0-rc.2
 ```
 
 Use `main` only when intentionally tracking current development:
@@ -40,7 +40,7 @@ version: main
 
 Release notes and artifacts:
 
-- https://github.com/JianbinLiu-CFLab/ros2cs/releases/tag/v1.0.0-rc.1
+- https://github.com/JianbinLiu-CFLab/ros2cs/releases/tag/v1.0.0-rc.2
 
 ### Features
 
