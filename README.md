@@ -11,6 +11,7 @@ Ros2cs
 > - Documented the supported ROS 2 Lyrical Windows runtime and artifact line.
 > - Documented the Humble, Jazzy and Lyrical Linux CI matrix.
 > - Documented the Linux standalone native closure check and the current Unity artifact validation.
+> - Documented the Windows long-path native library loading and its evidence.
 
 A C# .NET library for ROS2, including C# implementation of rcl APIs, message generation, tests and examples.
 
@@ -62,10 +63,14 @@ Verified in the current local validation:
   artifacts: Unity 6000.3.14f1 EditMode/PlayMode tests and Mono/IL2CPP Players.
 - `ros2cs_common`, `ros2cs_core`, and generated message assemblies remain `netstandard2.0`.
 - `ros2cs_tests` and `ros2cs_examples` target `net10.0`.
+- Windows native library loading from registered directories, including custom message packages in
+  directories of up to 300 characters, in fresh .NET processes and in the Unity Editor. See
+  [README-WINDOWS.md](README-WINDOWS.md#native-library-loading) for the lookup order, the load
+  diagnostics and the measured path limits.
 
-Evidence baseline: the Unity results come from the ROS2 For Unity Plan30 B6 validation, run on
-ros2cs `d1cdc39` and ROS2 For Unity `ae3026d`. They are not a validation of the published `v1.0.0-rc.1`
-artifacts or of later commits; release artifacts need a fresh run on their tagged commits.
+Evidence baseline: the Windows runtime and Unity results above come from runs on the packaged
+Humble, Jazzy and Lyrical ZIPs built from ros2cs `6dcfc1a` and ROS2 For Unity `849dabb` (the
+long-path loader merge). Each release needs a fresh run on its tagged commits.
 
 Verified in the current CI validation:
 
