@@ -8,6 +8,8 @@
 > - Updated the current Windows verification status for Windows 10 LTSC + ROS 2 Jazzy and .NET 10 tests/examples.
 > - Updated tests/examples target framework references to .NET 10.
 > - Documented the supported ROS 2 Lyrical Windows runtime and artifact line.
+> - Documented the Windows native library loader: registered directories, long paths, load diagnostics and limits.
+> - Documented Visual Studio 2022 as the release toolchain.
 
 ## Building
 
@@ -17,10 +19,13 @@ Current GREEN evidence for this maintenance branch is:
 
 - Windows 10 IoT Enterprise LTSC 2021 (`10.0.19044`).
 - ROS 2 Humble, Jazzy and Lyrical from local Windows distributions.
-- `RMW_IMPLEMENTATION=rmw_fastrtps_cpp`.
-- MSVC compiler with Ninja generator.
+- `RMW_IMPLEMENTATION=rmw_fastrtps_cpp`; on Lyrical also `rmw_zenoh_cpp` for the long-path loader runs.
+- MSVC 19.44 (Visual Studio 2022) with the Ninja generator.
 - `ros2cs` source workspace build/test for Humble, Jazzy and Lyrical.
 - ROS2 For Unity Windows standalone artifact rebuild/packaging for Humble, Jazzy and Lyrical.
+- [Native library loading](#native-library-loading): each case in a fresh .NET process on the packaged
+  runtime, with custom message packages in 250-, 251- and 300-character directories, publishers,
+  subscriptions and services exercised against the external `ros2` CLI, plus the load diagnostics.
 - `ros2cs_common`, `ros2cs_core`, and generated message assemblies on `netstandard2.0`.
 - `ros2cs_tests` and `ros2cs_examples` on `net10.0`.
 - Latest public maintenance release: [`v1.0.0-rc.1`](https://github.com/JianbinLiu-CFLab/ros2cs/releases/tag/v1.0.0-rc.1).
@@ -28,18 +33,12 @@ Current GREEN evidence for this maintenance branch is:
 Windows 11 is an expected target but was not the OS used for the current local validation. Older ROS 2 distributions in this README are legacy context unless fresh evidence is added.
 
 ROS 2 Lyrical is a supported Windows runtime and artifact line for this fork
-through `ros2_lyrical.repos`. The environment entry helper used by local
-validation lives in the outer `ros2unity/tools` workspace and is not part of
-this public ros2cs repository. Jazzy remains the default maintenance and CI
-baseline, while Lyrical is supported for the validated Windows FastRTPS runtime
-and ROS2 For Unity artifact path.
-
-Lyrical Win64 has local/manual acceptance evidence for the ROS2 For Unity
-RViz2/PointCloud2 path: the Phase146B workflow validated Unity Native R2FU,
-external Lyrical RViz2, TF, and raw plus deskewed point cloud visualization
-together for the recorded local artifact. Treat that as strong runtime evidence
-for that Windows/Lyrical/FastRTPS path and artifact, not as public CI matrix
-coverage for every platform, RMW implementation, or wait-set mode.
+through `ros2_lyrical.repos`. The environment launchers used by local
+validation (`Scripts/env/Enter-Ros2<Distro>Env.py`) live in the
+[ros2unity-release](https://github.com/JianbinLiu-CFLab/ros2unity-release)
+workspace, not in this repository. Jazzy remains the default maintenance and CI
+baseline. The Lyrical ROS2 For Unity package also ships `rmw_zenoh_cpp`;
+Fast DDS stays the default RMW.
 
 Lyrical validation evidence must record whether `ROS2CS_SPIN_FALLBACK` was set.
 The direct fallback path bypasses `rcl_wait`, so it is fallback-runtime evidence,
@@ -58,7 +57,7 @@ separate run with `ROS2CS_SPIN_FALLBACK=waitset`.
 
 - Windows [path length is limited to 260 characters](https://docs.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation) by default. A good solution is to modify your `HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\FileSystem` registry key `LongPathsEnabled` to 1. This way you will avoid path length issues. Alternatively, you need to clone your repo to `C:\dev` into `r2cs` folder or a similar shallow path to avoid this issue during build. **Cloning into longer path will cause compilation errors!**
 
-- For building and running, an MSVC/Visual Studio configured PowerShell terminal must be used. Standard PowerShell may not have the compiler and Windows SDK paths configured. Visual Studio 2022 and Visual Studio 2026 / VS 18 toolchains are both acceptable compiler environments when Ninja is used.
+- For building and running, an MSVC/Visual Studio configured PowerShell terminal must be used. Standard PowerShell may not have the compiler and Windows SDK paths configured. Release builds use Visual Studio 2022 (MSVC 19.44) and ship its VC++ runtime (14.44.35211). Visual Studio 2026 / VS 18 also compiles with Ninja but has not been validated as a release toolchain.
 
 - Windows Jazzy builds should use the Ninja generator with MSVC (`-G Ninja` or `CMAKE_GENERATOR=Ninja`). Visual Studio 2026 / VS 18 environments are valid compiler environments, but the Jazzy-pinned `colcon_cmake` and CMake versions do not support auto-selecting a Visual Studio 18 generator. Do not rely on colcon's automatic Visual Studio generator detection.
 
@@ -131,6 +130,45 @@ To run standalone application you must deploy it with libraries from both
 
 To run examples with standalone build you should modify `PATH`  environment variable so your executable will find all the required libraries (if executable lies in a different directory than libraries).
 Additionally all libraries need to be in a visible path, since they are loaded dynamically at runtime.
+
+## Native library loading
+
+On Windows desktop, ros2cs loads its native libraries itself (`DllLoadUtilsWindowsDesktop` in
+`ros2cs_common`). For each library it tries, in order:
+
+1. `GlobalVariables.absolutePath`, when set;
+2. each directory registered with `GlobalVariables.RegisterNativeLibraryDirectory`, in registration order;
+3. a bare-name `LoadLibraryW`, which uses the default Windows search order including `PATH`.
+
+A candidate found in step 1 or 2 is loaded as an exact extended-length path (`\\?\...`) with
+`LOAD_WITH_ALTERED_SEARCH_PATH`, so its imports resolve from its own directory first. ros2cs then checks
+that the process holds exactly that module under that file name. An existing candidate never falls back
+to a DLL of the same name somewhere else. Register every directory before the first native load, that is
+before `Ros2cs.Init`; directories are normalized and de-duplicated case-insensitively.
+
+`rosidl_typesupport_c` looks up the RMW backend library (`<package>__rosidl_typesupport_fastrtps_c` for
+`rmw_fastrtps_cpp` and `rmw_zenoh_cpp`) by bare name through rcutils, which does not see registered
+directories. On Windows, generated code therefore calls `TypeSupportBackends.Prepare` when the first
+publisher, subscription, service or client of a type is created after `Init`, and ros2cs loads the backend
+through its exact loader. `rmw_cyclonedds_cpp` uses introspection and needs no backend.
+
+A failed exact load throws `NativeLibraryLoadError` (an `UnsatisfiedLinkError`) with `CandidatePath`,
+`Win32Error` and `Stage`:
+
+- `Probe`: the candidate could not be examined (an error other than "not found"), or it is a directory;
+- `Load`: `LoadLibraryExW` failed, for example 126 when a dependency is missing or 206 when a dependency
+  path is too long;
+- `Identity`: a different module with the same file name was already loaded in the process.
+
+Measured limits (Windows 10 LTSC, `LongPathsEnabled=1`, ROS 2 Humble, Jazzy and Lyrical):
+
+- A custom message package in a registered directory of 300 characters loads and communicates when its
+  dependencies are in the same directory or in the runtime directory.
+- A package in one long directory that imports a package from another long directory fails with 206.
+  Keep interdependent custom packages in one directory, or keep the dependency's directory short.
+- The runtime directory (rcl, the RMW and the standalone dependencies) should stay at or below 185
+  characters. At 190 characters Windows fails to resolve imports from it (206).
+- A bare-name load through `PATH` fails once the DLL's full path reaches 251 characters.
 
 ## Troubleshooting
 
