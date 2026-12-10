@@ -28,12 +28,90 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using NUnit.Framework;
+using ros2cs_abi_test_interfaces.msg;
+using ros2cs_abi_test_interfaces.srv;
 
 namespace ROS2.Test
 {
     [TestFixture]
     public class MessagesTest
     {
+        [Test]
+        public void GeneratedMessagePreservesInteropWidths()
+        {
+            using var writer = new WidthProbe();
+            using var reader = new WidthProbe();
+
+            int revision = 0;
+            foreach (int length in new[] { 0, 4, 4, 1, 0, 2 })
+            {
+                writer.Scalar_char = '\u00ff';
+                writer.Char_array[0] = '\0';
+                writer.Char_array[1] = 'Z';
+                writer.Char_array[2] = '\u0080';
+                writer.Char_sequence = Enumerable.Range(0, length)
+                    .Select(index => (char)(128 + revision + index)).ToArray();
+                writer.Scalar_long_double = Math.PI;
+                writer.Long_double_array[0] = double.Epsilon;
+                writer.Long_double_array[1] = -1e200;
+                writer.Long_double_sequence = Enumerable.Range(0, length)
+                    .Select(index => Math.PI * (revision + index + 1)).ToArray();
+                writer.Bounded_long_double = writer.Long_double_sequence;
+
+                writer.WriteNativeMessage();
+                reader.ReadNativeMessage(writer.Handle);
+
+                Assert.That(reader.Scalar_char, Is.EqualTo(writer.Scalar_char));
+                Assert.That(reader.Char_array, Is.EqualTo(writer.Char_array));
+                Assert.That(reader.Char_sequence, Is.EqualTo(writer.Char_sequence));
+                Assert.That(reader.Scalar_long_double, Is.EqualTo(writer.Scalar_long_double));
+                Assert.That(reader.Long_double_array, Is.EqualTo(writer.Long_double_array));
+                Assert.That(reader.Long_double_sequence, Is.EqualTo(writer.Long_double_sequence));
+                Assert.That(reader.Bounded_long_double, Is.EqualTo(writer.Bounded_long_double));
+                revision++;
+            }
+        }
+
+        [Test]
+        public void GeneratedServicePreservesInteropWidths()
+        {
+            using var request = new WidthService_Request();
+            using var receivedRequest = new WidthService_Request();
+            using var response = new WidthService_Response();
+            using var receivedResponse = new WidthService_Response();
+
+            double[][] samples = {
+                Array.Empty<double>(), new[] { Math.PI, -1e200 }, new[] { 0.125, double.Epsilon },
+                new[] { -0.25 }, Array.Empty<double>()
+            };
+            foreach (double[] values in samples)
+            {
+                request.Scalar_char = '\u00ff';
+                request.Char_array[1] = '\u0080';
+                request.Char_array[2] = 'Q';
+                request.Values = values;
+                request.Bounded_values = values;
+                request.WriteNativeMessage();
+                receivedRequest.ReadNativeMessage(request.Handle);
+
+                Assert.That(receivedRequest.Scalar_char, Is.EqualTo(request.Scalar_char));
+                Assert.That(receivedRequest.Char_array, Is.EqualTo(request.Char_array));
+                Assert.That(receivedRequest.Values, Is.EqualTo(values));
+                Assert.That(receivedRequest.Bounded_values, Is.EqualTo(values));
+
+                response.Total = values.Sum();
+                response.Totals[0] = double.Epsilon;
+                response.Totals[1] = -1e200;
+                response.Chars = values.Select(value => value < 0 ? '\u00ff' : '\u0080').ToArray();
+                response.WriteNativeMessage();
+                receivedResponse.ReadNativeMessage(response.Handle);
+
+                Assert.That(receivedResponse.Total, Is.EqualTo(response.Total));
+                Assert.That(receivedResponse.Totals, Is.EqualTo(response.Totals));
+                Assert.That(receivedResponse.Chars, Is.EqualTo(response.Chars));
+            }
+        }
+
         /// <summary>Verifies a generated message starts undisposed and can be used with deterministic disposal.</summary>
         [Test]
         public void CreateMessage()

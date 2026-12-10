@@ -9,6 +9,7 @@
 @#  - Marshalled narrow strings as explicit UTF-8 and rejected null, NUL-containing, unencodable
 @#    and failed string assignments.
 @#  - Loaded the RMW typesupport backend through ros2cs before returning the type support handle.
+@#  - Read char arrays through bytes and long double arrays through a native element-wise copy.
 @#
 @# Included from rosidl_generator_cs/resource/idl.cs.em
 @#
@@ -168,13 +169,14 @@ public class @(message_class) : @(internals_interface), @(parent_interface)
 
 @[for member in message.structure.members]@
 @[  if isinstance(member.type, BasicType)]@
+@{bridge_type = 'byte' if member.type.typename == 'char' else get_dotnet_type(member.type)}@
   [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-  private delegate @(get_dotnet_type(member.type)) NativeReadField@(get_field_name(member.type, member.name, message_class))Type(
+  private delegate @(bridge_type) NativeReadField@(get_field_name(member.type, member.name, message_class))Type(
     IntPtr messageHandle);
 
   [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
   private delegate void NativeWriteField@(get_field_name(member.type, member.name, message_class))Type(
-    IntPtr messageHandle, @(get_dotnet_type(member.type)) value);
+    IntPtr messageHandle, @(bridge_type) value);
 
 @[  elif isinstance(member.type, AbstractString)]@
   [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -202,12 +204,25 @@ public class @(message_class) : @(internals_interface), @(parent_interface)
     out int array_size,
     IntPtr messageHandle);
 
+@{char_array = member.type.value_type.typename == 'char'}@
   [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+  [return: MarshalAs(UnmanagedType.I1)]
   internal delegate bool NativeWriteField@(get_field_name(member.type, member.name, message_class))Type(
-      [MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.@(get_marshal_type(member.type.value_type)), SizeParamIndex = 1)]
-      @(get_dotnet_type(member.type)) values,
+      [MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.@('U1' if char_array else get_marshal_type(member.type.value_type)), SizeParamIndex = 1)]
+      @('byte[]' if char_array else get_dotnet_type(member.type)) values,
       int array_size,
       IntPtr messageHandle);
+@[      if member.type.value_type.typename == 'long double']@
+
+  // long double storage is wider than double on some ABIs; native code converts each element.
+  [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+  [return: MarshalAs(UnmanagedType.I1)]
+  internal delegate bool NativeCopyField@(get_field_name(member.type, member.name, message_class))Type(
+      [In, Out] double[] values,
+      int array_size,
+      IntPtr messageHandle);
+  private static NativeCopyField@(get_field_name(member.type, member.name, message_class))Type native_copy_field_@(member.name) = null;
+@[      end if]@
 @[    elif isinstance(member.type.value_type, AbstractString)]@
   [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
   internal delegate IntPtr NativeReadField@(get_field_name(member.type, member.name, message_class))Type(
@@ -416,6 +431,15 @@ public class @(message_class) : @(internals_interface), @(parent_interface)
     @(message_class).native_write_field_@(member.name) =
       (NativeWriteField@(get_field_name(member.type, member.name, message_class))Type)Marshal.GetDelegateForFunctionPointer(
       native_write_field_@(member.name)_ptr, typeof(NativeWriteField@(get_field_name(member.type, member.name, message_class))Type));
+@[    if isinstance(member.type, AbstractNestedType) and isinstance(member.type.value_type, BasicType) and \
+         member.type.value_type.typename == 'long double']@
+
+    IntPtr native_copy_field_@(member.name)_ptr =
+      GetRequiredProcAddress(nativelibrary, nativeLibraryName, "@(c_full_name)_native_copy_field_@(member.name)");
+    @(message_class).native_copy_field_@(member.name) =
+      (NativeCopyField@(get_field_name(member.type, member.name, message_class))Type)Marshal.GetDelegateForFunctionPointer(
+      native_copy_field_@(member.name)_ptr, typeof(NativeCopyField@(get_field_name(member.type, member.name, message_class))Type));
+@[    end if]@
 @[  elif isinstance(member.type, (NamedType, NamespacedType))]@
     IntPtr native_get_nested_message_handle_@(member.name)_ptr =
       GetRequiredProcAddress(nativelibrary, nativeLibraryName, "@(c_full_name)_native_get_nested_message_handle_@(member.name)");
@@ -549,7 +573,7 @@ public class @(message_class) : @(internals_interface), @(parent_interface)
       }
 @[for member in message.structure.members]@
 @[  if isinstance(member.type, BasicType)]@
-    @(get_field_name(member.type, member.name, message_class)) = native_read_field_@(member.name)(handle);
+    @(get_field_name(member.type, member.name, message_class)) = @('(char)' if member.type.typename == 'char' else '')native_read_field_@(member.name)(handle);
 @[  elif isinstance(member.type, (NamedType, NamespacedType))]@
     @(get_field_name(member.type, member.name, message_class)).ReadNativeMessage(native_get_nested_message_handle_@(member.name)(handle));
 @[  elif isinstance(member.type, AbstractString)]@
@@ -589,7 +613,13 @@ public class @(message_class) : @(internals_interface), @(parent_interface)
         @(get_field_name(member.type, member.name, message_class)) = new @(get_dotnet_type(member.type.value_type))[arraySize];
       }
 @[    end if]@
-@[    if get_marshal_array_type(member.type) == get_dotnet_type(member.type.value_type)]@
+@[    if member.type.value_type.typename == 'long double']@
+      if (arraySize != 0 &&
+          !native_copy_field_@(member.name)(@(get_field_name(member.type, member.name, message_class)), arraySize, handle))
+      {
+        throw new System.InvalidOperationException("Error copying field for @(member.name)");
+      }
+@[    elif get_marshal_array_type(member.type) == get_dotnet_type(member.type.value_type)]@
       if (arraySize != 0)
       {
         int start = 0;
@@ -686,7 +716,11 @@ public class @(message_class) : @(internals_interface), @(parent_interface)
       }
 @[for member in message.structure.members]@
 @[  if isinstance(member.type, BasicType)]@
+@[    if member.type.typename == 'char']@
+    native_write_field_@(member.name)(handle, checked((byte)@(get_field_name(member.type, member.name, message_class))));
+@[    else]@
     native_write_field_@(member.name)(handle, @(get_field_name(member.type, member.name, message_class)));
+@[    end if]@
 @[  elif isinstance(member.type, AbstractString)]@
     if (@(get_field_name(member.type, member.name, message_class)) == null)
     {
@@ -721,6 +755,9 @@ public class @(message_class) : @(internals_interface), @(parent_interface)
         throw new System.InvalidOperationException("PointCloud2 data invalid: smaller than indicated by width and row step");
       // special optimization for PointCloud2, where you can pass larger data[] array to avoid realocations, making use of message information about its size
       bool success = native_write_field_@(member.name)(@(get_field_name(member.type, member.name, message_class)), (int)point_cloud_size, handle);
+      @[    elif member.type.value_type.typename == 'char']@
+      byte[] values = System.Array.ConvertAll(@(get_field_name(member.type, member.name, message_class)), value => checked((byte)value));
+      bool success = native_write_field_@(member.name)(values, values.Length, handle);
       @[    else]@
       bool success = native_write_field_@(member.name)(@(get_field_name(member.type, member.name, message_class)), @(get_field_name(member.type, member.name, message_class)).Length, handle);
       @[    end if]

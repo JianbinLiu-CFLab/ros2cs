@@ -25,6 +25,7 @@
 // - Unified Windows exact loads: GetFileAttributesW probe, LoadLibraryExW with LOAD_WITH_ALTERED_SEARCH_PATH,
 //   module identity checks under one loader lock, and structured NativeLibraryLoadError results.
 // - Ran logger callbacks outside the Windows loader lock and held a module reference during identity checks.
+// - Limited the Unix/macOS bare-name fallback to configured files that do not exist.
 
 // Based on http://dimitry-i.blogspot.com.es/2013/01/mononet-how-to-dynamically-load-native.html
 
@@ -845,6 +846,26 @@ namespace ROS2
     }
   }
 
+  internal static class UnixLibraryPath
+  {
+    private const int ENOENT = 2;
+
+    [DllImport("libc.so.6", EntryPoint = "readlink", ExactSpelling = true, SetLastError = true)]
+    private static extern IntPtr ReadLinkLinux(string path, out byte buffer, UIntPtr size);
+
+    [DllImport("/usr/lib/libSystem.B.dylib", EntryPoint = "readlink", ExactSpelling = true, SetLastError = true)]
+    private static extern IntPtr ReadLinkMacOS(string path, out byte buffer, UIntPtr size);
+
+    /// <summary>Allow fallback only for ENOENT, without following a dangling leaf symlink.</summary>
+    internal static bool IsAbsent(string path)
+    {
+      IntPtr result = RuntimeInformation.IsOSPlatform(OSPlatform.OSX)
+        ? ReadLinkMacOS(path, out _, (UIntPtr)1)
+        : ReadLinkLinux(path, out _, (UIntPtr)1);
+      return result.ToInt64() == -1 && Marshal.GetLastWin32Error() == ENOENT;
+    }
+  }
+
   /// <summary>Native library loader for Linux/Unix processes using <c>dlopen</c>.</summary>
   internal class DllLoadUtilsUnix : DllLoadUtils {
 
@@ -920,27 +941,17 @@ namespace ROS2
 
     private IntPtr Load(string libraryFileName, string absolutePath) {
       string libraryPath = absolutePath + libraryFileName;
-      string dlopenSearchString = libraryPath;
-      Ros2csLogger.GetInstance().LogDebug(() => "Loading lib: " + dlopenSearchString);
-      IntPtr ptr = dlopen(dlopenSearchString, RTLD_NOW);
+      Ros2csLogger.GetInstance().LogDebug(() => "Loading lib: " + libraryPath);
+      IntPtr ptr = dlopen(libraryPath, RTLD_NOW);
       if (ptr == IntPtr.Zero) {
-        if (!String.IsNullOrEmpty(absolutePath)) {
-          // Fallback - look for library in default paths
-          var errPtr = dlerror ();
-          Ros2csLogger.GetInstance().LogDebug(() => "Could not find " + dlopenSearchString + ": " + Marshal.PtrToStringAnsi (errPtr) + ". Fallback to " + libraryFileName);
-          dlopenSearchString = libraryFileName;
-          ptr = dlopen(dlopenSearchString, RTLD_NOW);
+        string detail = Marshal.PtrToStringAnsi(dlerror());
+        if (!String.IsNullOrEmpty(absolutePath) && UnixLibraryPath.IsAbsent(libraryPath)) {
+          Ros2csLogger.GetInstance().LogDebug(() => "Could not find " + libraryPath + ": " + detail + ". Fallback to " + libraryFileName);
+          return Load(libraryFileName, "");
         }
-      }      
-      if (ptr == IntPtr.Zero) {
-        var errPtr = dlerror ();
-        string detail = Marshal.PtrToStringAnsi (errPtr);
-        if (!String.IsNullOrEmpty(detail)) {
-          throw new UnsatisfiedLinkError(dlopenSearchString + ": " + detail);
-        }
-        throw new UnsatisfiedLinkError(dlopenSearchString);
+        throw new UnsatisfiedLinkError(String.IsNullOrEmpty(detail) ? libraryPath : libraryPath + ": " + detail);
       }
-      Ros2csLogger.GetInstance().LogDebug(() => "Loaded library: " + dlopenSearchString);
+      Ros2csLogger.GetInstance().LogDebug(() => "Loaded library: " + libraryPath);
       return ptr;
     }
 
@@ -1039,26 +1050,17 @@ namespace ROS2
 
     private IntPtr Load(string libraryFileName, string absolutePath) {
       string libraryPath = absolutePath + libraryFileName;
-      string dlopenSearchString = libraryPath;
-      Ros2csLogger.GetInstance().LogDebug(() => "Loading lib: " + dlopenSearchString);
-      IntPtr ptr = dlopen(dlopenSearchString, RTLD_NOW);
+      Ros2csLogger.GetInstance().LogDebug(() => "Loading lib: " + libraryPath);
+      IntPtr ptr = dlopen(libraryPath, RTLD_NOW);
       if (ptr == IntPtr.Zero) {
-        if (!String.IsNullOrEmpty(absolutePath)) {
-          var errPtr = dlerror ();
-          Ros2csLogger.GetInstance().LogDebug(() => "Could not find " + dlopenSearchString + ": " + Marshal.PtrToStringAnsi (errPtr) + ". Fallback to " + libraryFileName);
-          dlopenSearchString = libraryFileName;
-          ptr = dlopen(dlopenSearchString, RTLD_NOW);
+        string detail = Marshal.PtrToStringAnsi(dlerror());
+        if (!String.IsNullOrEmpty(absolutePath) && UnixLibraryPath.IsAbsent(libraryPath)) {
+          Ros2csLogger.GetInstance().LogDebug(() => "Could not find " + libraryPath + ": " + detail + ". Fallback to " + libraryFileName);
+          return Load(libraryFileName, "");
         }
+        throw new UnsatisfiedLinkError(String.IsNullOrEmpty(detail) ? libraryPath : libraryPath + ": " + detail);
       }
-      if (ptr == IntPtr.Zero) {
-        var errPtr = dlerror ();
-        string detail = Marshal.PtrToStringAnsi (errPtr);
-        if (!String.IsNullOrEmpty(detail)) {
-          throw new UnsatisfiedLinkError(dlopenSearchString + ": " + detail);
-        }
-        throw new UnsatisfiedLinkError(dlopenSearchString);
-      }
-      Ros2csLogger.GetInstance().LogDebug(() => "Loaded library: " + dlopenSearchString);
+      Ros2csLogger.GetInstance().LogDebug(() => "Loaded library: " + libraryPath);
       return ptr;
     }
 

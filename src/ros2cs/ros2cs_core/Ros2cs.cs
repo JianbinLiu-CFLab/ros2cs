@@ -27,6 +27,7 @@
 // - Rolled back the context through the shutdown state machine when wait-set initialization fails.
 // - Published the RMW identifier to the Windows typesupport backend preload on Init.
 // - Kept every Init step after rclcs_init under the rollback.
+// - Logged node creation results only after registration and outside the global lock.
 
 using System;
 using System.Linq;
@@ -496,7 +497,10 @@ namespace ROS2
     /// Checks for name uniqueness. Throws if name is not unique or Ok() is not true. </remarks>
     /// <param name="nodeName"> A valid node name, which will be first checked for uniqueness,
     /// then validated inside rcl according to naming rules (will throw exception if invalid). </param>
-    /// <returns> INode interface, which can be used to create subs and pubs </returns>
+    /// <returns>
+    /// The registered node. A concurrent <see cref="Shutdown"/> or a logging callback that
+    /// calls <see cref="Shutdown"/> can dispose the node before this method returns.
+    /// </returns>
     public static INode CreateNode(string nodeName)
     {
       return CreateNodeCore(nodeName, NodeOptions.Default);
@@ -508,7 +512,10 @@ namespace ROS2
     /// <param name="nodeName"> A valid node name, which will be first checked for uniqueness,
     /// then validated inside rcl according to naming rules (will throw exception if invalid). </param>
     /// <param name="options"> Options applied to native node defaults before creation. </param>
-    /// <returns> INode interface, which can be used to create subs and pubs </returns>
+    /// <returns>
+    /// The registered node. A concurrent <see cref="Shutdown"/> or a logging callback that
+    /// calls <see cref="Shutdown"/> can dispose the node before this method returns.
+    /// </returns>
     public static INode CreateNode(string nodeName, NodeOptions options)
     {
       if (options == null)
@@ -522,27 +529,34 @@ namespace ROS2
     /// <summary>Shared node creation path for default and explicit node options.</summary>
     private static INode CreateNodeCore(string nodeName, NodeOptions options)
     {
+      Node new_node = null;
       lock (mutex)
       {
-        if (!Ok())
+        if (Ok())
         {
-          Ros2csLogger.GetInstance().LogError("Ros2cs is not initialized, cannot create node");
-          throw new NotInitializedException();
-        }
-
-        nodes.RemoveAll(node => node.IsDisposed);
-        foreach (var node in nodes)
-        {
-          if (node.Name == nodeName)
+          nodes.RemoveAll(node => node.IsDisposed);
+          foreach (var node in nodes)
           {
-            throw new InvalidOperationException("Node with name " + nodeName + " already exists, cannot create");
+            if (node.Name == nodeName)
+            {
+              throw new InvalidOperationException("Node with name " + nodeName + " already exists, cannot create");
+            }
           }
-        }
 
-        var new_node = new Node(nodeName, ref global_context, options);
-        nodes.Add(new_node);
-        return new_node;
+          new_node = new Node(nodeName, ref global_context, options);
+          nodes.Add(new_node);
+        }
       }
+
+      // Log only after the node is registered and the global lock is released: an application
+      // log callback may call Shutdown, which must see and finalize this node.
+      if (new_node == null)
+      {
+        Ros2csLogger.GetInstance().LogError("Ros2cs is not initialized, cannot create node");
+        throw new NotInitializedException();
+      }
+      Ros2csLogger.GetInstance().LogInfo("Node initialized");
+      return new_node;
     }
 
     /// <summary> Remove and dispose ros2 (rcl) node </summary>

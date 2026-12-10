@@ -8,6 +8,7 @@
 // - Added Windows exact-load coverage for same-directory dependencies, module identity and bare-name reuse.
 // - Added typesupport backend preload coverage for the RMW map, registered long directories and missing backends.
 // - Added loader log-callback lock and module reference-count regressions.
+// - Added Linux coverage that the bare-name fallback runs only for absent configured files.
 
 using System;
 using System.Collections.Concurrent;
@@ -432,6 +433,83 @@ namespace ROS2.Test
         }
 
         [Test]
+        public void UnixConfiguredLibraryThatFailsToLoadIsNotReplacedByTheDefaultSearch()
+        {
+            RequireLinux();
+            string directory = CreateTemporaryDirectory("ros2cs_unix_broken_candidate");
+            try
+            {
+                // librcutils.so is reachable through the ROS LD_LIBRARY_PATH; a broken copy in the
+                // configured directory must fail with its own error instead of loading that copy.
+                File.WriteAllText(Path.Combine(directory, "librcutils.so"), "not an ELF image");
+                GlobalVariables.SetLoaderSettings(false, "", directory + Path.DirectorySeparatorChar);
+                var loader = (DllLoadUtils)new DllLoadUtilsUnix();
+
+                var error = Assert.Throws<UnsatisfiedLinkError>(() => loader.LoadLibraryNoSuffix("rcutils"));
+                Assert.That(error.Message, Does.StartWith(Path.Combine(directory, "librcutils.so")));
+            }
+            finally
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+
+        [Test]
+        public void UnixMissingConfiguredLibraryFallsBackToTheDefaultSearch()
+        {
+            RequireLinux();
+            string directory = CreateTemporaryDirectory("ros2cs_unix_missing_candidate");
+            try
+            {
+                GlobalVariables.SetLoaderSettings(false, "", directory + Path.DirectorySeparatorChar);
+                var loader = (DllLoadUtils)new DllLoadUtilsUnix();
+
+                IntPtr handle = loader.LoadLibraryNoSuffix("rcutils");
+                Assert.That(handle, Is.Not.EqualTo(IntPtr.Zero));
+                loader.FreeLibrary(handle);
+            }
+            finally
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void UnixInvalidConfiguredPathKeepsItsLoadError(bool danglingLink)
+        {
+            RequireLinux();
+            string directory = CreateTemporaryDirectory("ros2cs_unix_invalid_candidate");
+            try
+            {
+                string candidate = Path.Combine(directory, "librcutils.so");
+                if (danglingLink)
+                {
+                    File.CreateSymbolicLink(candidate, Path.Combine(directory, "missing-target.so"));
+                }
+                else
+                {
+                    string nonDirectory = Path.Combine(directory, "not-a-directory");
+                    File.WriteAllText(nonDirectory, "");
+                    candidate = Path.Combine(nonDirectory, "librcutils.so");
+                }
+                GlobalVariables.SetLoaderSettings(false, "", Path.GetDirectoryName(candidate) + Path.DirectorySeparatorChar);
+                var loader = (DllLoadUtils)new DllLoadUtilsUnix();
+
+                var error = Assert.Throws<UnsatisfiedLinkError>(() =>
+                {
+                    IntPtr handle = loader.LoadLibraryNoSuffix("rcutils");
+                    loader.FreeLibrary(handle);
+                });
+                Assert.That(error.Message, Does.StartWith(candidate));
+            }
+            finally
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+
+        [Test]
         public void WindowsAbsolutePathCandidateResolvesSameDirectoryDependencyAtLongPath()
         {
             RequireWindows();
@@ -787,6 +865,21 @@ namespace ROS2.Test
             {
                 Assert.Ignore("Windows-only native loader coverage.");
             }
+        }
+
+        private static void RequireLinux()
+        {
+            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+            {
+                Assert.Ignore("Linux-only native loader coverage.");
+            }
+        }
+
+        private static string CreateTemporaryDirectory(string prefix)
+        {
+            string directory = Path.Combine(Path.GetTempPath(), prefix + "_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            return directory;
         }
 
         private static void WithRmwImplementation(string identifier, Action action)

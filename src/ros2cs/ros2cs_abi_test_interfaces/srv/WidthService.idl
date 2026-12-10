@@ -1,0 +1,18 @@
+// Copyright (c) 2026 Jianbin Liu.
+// SPDX-License-Identifier: Apache-2.0
+
+module ros2cs_abi_test_interfaces {
+  module srv {
+    struct WidthService_Request {
+      char scalar_char;
+      char char_array[3];
+      sequence<long double> values;
+      sequence<long double, 4> bounded_values;
+    };
+    struct WidthService_Response {
+      long double total;
+      long double totals[2];
+      sequence<char> chars;
+    };
+  };
+};

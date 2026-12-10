@@ -17,6 +17,7 @@
 # - Fixed int8 sequence marshaling to use a byte-compatible native representation.
 # - Returned an explicit generator success status.
 # - Treat empty generator output as a failed generation step.
+# - Copied char arrays through one-byte buffers to match the native element width.
 
 from rosidl_cmake import generate_files
 from rosidl_generator_c import idl_type_to_c
@@ -61,6 +62,7 @@ def generate_cs(generator_arguments_file, typesupport_impls, cs_build_tool):
         'get_dotnet_type' : get_dotnet_type,
         'constant_value_to_dotnet' : constant_value_to_dotnet,
         'get_c_type' : get_c_type,
+        'get_primitive_sequence_name': get_primitive_sequence_name,
         'get_marshal_type' : get_marshal_type,
         'get_marshal_array_type' : get_marshal_array_type,
         'get_csbuild_tool': cs_build_tool
@@ -104,6 +106,10 @@ def get_c_type(type_):
     return idl_type_to_c(type_)
 
 
+def get_primitive_sequence_name(type_):
+    return type_.typename.replace(' ', '_')
+
+
 BASIC_IDL_TYPES_TO_MARSHAL = {
     'float': 'R4',
     'double': 'R8',
@@ -141,7 +147,8 @@ BASIC_IDL_TYPES_TO_MARSHAL_ARRAY = {
     'double': 'double',
     # Precision is reduced to match the scalar .NET representation above.
     'long double': 'double',
-    'char': 'char',
+    # IDL char is one byte natively; System.Char is two bytes, so copy bytes and widen in C#.
+    'char': 'byte',
     'wchar': 'short',
     'boolean': 'byte',
     'octet': 'byte',

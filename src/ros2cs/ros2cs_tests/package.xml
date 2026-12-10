@@ -16,6 +16,7 @@
 
   <test_depend>ros2cs_common</test_depend>
   <test_depend>ros2cs_core</test_depend>
+  <test_depend>ros2cs_abi_test_interfaces</test_depend>
   <test_depend>std_msgs</test_depend>
   <test_depend>test_msgs</test_depend>
   <test_depend>example_interfaces</test_depend>

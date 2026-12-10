@@ -5,6 +5,7 @@
 @# Modifications by Jianbin Liu:
 @#  - Audited generated message struct C template metadata for Jazzy generator maintenance.
 @#  - Returned string assignment results so managed writes can reject null or failed assignments.
+@#  - Exchanged long double fields as double with element-wise conversion instead of raw copies.
 @#######################################################################
 @#######################################################################
 @# EmPy template for generating <msg>_s.c files
@@ -43,6 +44,16 @@ from rosidl_parser.definition import BoundedSequence
 @{
 msg_typename = idl_structure_type_to_c_typename(message.structure.namespaced_type)
 include_path = "/".join(include_parts)
+
+# EmPy evaluates these helpers without the template locals, so bind their dependencies as defaults.
+def is_long_double(type_, _basic_type=BasicType):
+    return isinstance(type_, _basic_type) and type_.typename == 'long double'
+
+def c_bridge_type(type_, _is_long_double=is_long_double, _get_c_type=get_c_type, _basic_type=BasicType):
+    # .NET has no long double, so bridge functions exchange long double values as double.
+    if isinstance(type_, _basic_type) and type_.typename == 'char':
+        return 'uint8_t'
+    return 'double' if _is_long_double(type_) else _get_c_type(type_)
 have_not_included_string = True
 have_not_included_arrays = True
 have_not_included_wstring = True
@@ -76,7 +87,7 @@ have_not_included_wstring = True
 @[for member in message.structure.members]@
 @[  if isinstance(member.type, BasicType) or isinstance(member.type, AbstractGenericString)]@
 ROSIDL_GENERATOR_C_EXPORT
-@(get_c_type(member.type)) @(msg_typename)_native_read_field_@(member.name)(void *message_handle)
+@(c_bridge_type(member.type)) @(msg_typename)_native_read_field_@(member.name)(void *message_handle)
 {
   @(msg_typename) *ros_message = (@(msg_typename) *)message_handle;
 @[    if  isinstance(member.type, AbstractGenericString)]@
@@ -92,7 +103,7 @@ ROSIDL_GENERATOR_C_EXPORT
 @[for member in message.structure.members]@
 @[  if isinstance(member.type, BasicType) or isinstance(member.type, AbstractGenericString)]@
 ROSIDL_GENERATOR_C_EXPORT
-bool @(msg_typename)_native_write_field_@(member.name)(void *message_handle, @(get_c_type(member.type)) value)
+bool @(msg_typename)_native_write_field_@(member.name)(void *message_handle, @(c_bridge_type(member.type)) value)
 {
   @(msg_typename) *ros_message = (@(msg_typename) *)message_handle;
 @[    if  isinstance(member.type, AbstractString)]@
@@ -113,7 +124,7 @@ bool @(msg_typename)_native_write_field_@(member.name)(void *message_handle, @(g
 @[for member in message.structure.members]@
 @[  if isinstance(member.type, AbstractNestedType) and isinstance(member.type.value_type, BasicType)]@
 ROSIDL_GENERATOR_C_EXPORT
-bool @(msg_typename)_native_write_field_@(member.name)(@(get_c_type(member.type.value_type)) *value, int size, void *message_handle)
+bool @(msg_typename)_native_write_field_@(member.name)(@(c_bridge_type(member.type.value_type)) *value, int size, void *message_handle)
 {
   @(msg_typename) *ros_message = (@(msg_typename) *)message_handle;
   if (size < 0)
@@ -133,7 +144,7 @@ bool @(msg_typename)_native_write_field_@(member.name)(@(get_c_type(member.type.
   if (size_changed && previous_sequence_capacity != 0)
   {
     // Supports reusing the same native message by releasing the old sequence before reinitializing.
-    rosidl_runtime_c__@(member.type.value_type.typename)__Sequence__fini(&ros_message->@(member.name));
+    rosidl_runtime_c__@(get_primitive_sequence_name(member.type.value_type))__Sequence__fini(&ros_message->@(member.name));
   }
   if (size_changed)
   {
@@ -143,14 +154,20 @@ bool @(msg_typename)_native_write_field_@(member.name)(@(get_c_type(member.type.
       ros_message->@(member.name).size = 0;
       ros_message->@(member.name).capacity = 0;
     }
-    else if (!rosidl_runtime_c__@(member.type.value_type.typename)__Sequence__init(&ros_message->@(member.name), size))
+    else if (!rosidl_runtime_c__@(get_primitive_sequence_name(member.type.value_type))__Sequence__init(&ros_message->@(member.name), size))
       return false;
   }
   @(get_c_type(member.type.value_type)) *dest = ros_message->@(member.name).data;
 @[    end if]@
   if (size == 0)
     return true;
+@[    if is_long_double(member.type.value_type)]@
+  // Managed values are double; convert each element instead of copying a narrower buffer.
+  for (int i = 0; i < size; ++i)
+    dest[i] = (long double)value[i];
+@[    else]@
   memcpy(dest, value, sizeof(@(get_c_type(member.type.value_type)))*size);
+@[    end if]@
   return true;
 }
 @[  end if]@
@@ -176,6 +193,27 @@ ROSIDL_GENERATOR_C_EXPORT
   return ros_message->@(member.name).data;
 @[    end if]@
 }
+@[    if is_long_double(member.type.value_type)]@
+
+// Managed code cannot read long double storage directly; copy it out element by element as double.
+ROSIDL_GENERATOR_C_EXPORT
+bool @(msg_typename)_native_copy_field_@(member.name)(double *values, int size, void *message_handle)
+{
+  @(msg_typename) *ros_message = (@(msg_typename) *)message_handle;
+@[      if isinstance(member.type, Array)]@
+  if (size != @(member.type.size))
+    return false;
+  const long double *source = ros_message->@(member.name);
+@[      elif isinstance(member.type, AbstractSequence)]@
+  if (size < 0 || (size_t)size != ros_message->@(member.name).size)
+    return false;
+  const long double *source = ros_message->@(member.name).data;
+@[      end if]@
+  for (int i = 0; i < size; ++i)
+    values[i] = (double)source[i];
+  return true;
+}
+@[    end if]@
 @[  end if]@
 @[end for]@
 

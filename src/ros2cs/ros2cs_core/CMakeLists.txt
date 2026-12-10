@@ -9,6 +9,7 @@
 # - Collected the Fast DDS dynamic typesupport that rmw_fastrtps_cpp links on Linux from Jazzy on.
 # - Collected the Lyrical rcl_logging_implementation and rosidl_buffer_backend_registry runtimes on Linux.
 # - Shipped the Windows VC++ runtime from the build toolset's redist instead of the older ROS copy.
+# - Removed the current-directory entry from the standalone Linux RPATH.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -526,18 +527,23 @@ if(STANDALONE_BUILD)
         endif()
       endforeach()
 
-      # rpath for each standalone lib must be updated so all the libs will see each other
-      install(CODE 
-        "execute_process(COMMAND find ${CMAKE_INSTALL_PREFIX}/standalone -name *.so -exec patchelf --set-rpath $ORIGIN:. {} \;)"
-      )
-      # soversion files as well
-      install(CODE 
-        "execute_process(COMMAND find ${CMAKE_INSTALL_PREFIX}/standalone -name *.so.* -exec patchelf --set-rpath $ORIGIN:. {} \;)"
-      )
-      # as well as custom resources
-      install(CODE 
-        "execute_process(COMMAND find ${CMAKE_INSTALL_PREFIX}/resources -name *.so -exec patchelf --set-rpath $ORIGIN:. {} \;)"
-      )
+      # patchelf writes DT_RUNPATH. Each library resolves its own direct dependencies beside itself.
+      install(CODE "set(_patchelf \"${PATCHELF}\")")
+      install(CODE [[
+        file(GLOB_RECURSE _standalone_libraries
+          "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/standalone/*.so"
+          "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/standalone/*.so.*"
+          "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/resources/*.so"
+        )
+        foreach(_library IN LISTS _standalone_libraries)
+          if(NOT IS_SYMLINK "${_library}")
+            execute_process(
+              COMMAND "${_patchelf}" --set-rpath "$ORIGIN" "${_library}"
+              COMMAND_ERROR_IS_FATAL ANY
+            )
+          endif()
+        endforeach()
+      ]])
     endif()
   endmacro()
 

@@ -18,6 +18,7 @@
 // - Added QoS/options cleanup and owning-node shutdown guards.
 // - Restricted construction to node factory methods.
 // - Made disposal state volatile for node/entity visibility.
+// - Logged rejected publishes after releasing the publisher lock.
 
 using System;
 using System.Collections.Generic;
@@ -198,24 +199,30 @@ namespace ROS2
     /// <see cref="IPublisher.Publish"/>
     public void Publish(T msg)
     {
+      string warning;
       lock (mutex)
       {
         if (!Ros2cs.Ok() || disposed)
         {
-          logger.LogWarning("Cannot publish as the class is already disposed or shutdown was called");
-          return;
+          warning = "Cannot publish as the class is already disposed or shutdown was called";
         }
-        if (node.IsDisposed)
+        else if (node.IsDisposed)
         {
           // Publishing after node disposal would pass an invalid rcl node-owned handle.
-          logger.LogWarning("Cannot publish as the owning node is already disposed");
+          warning = "Cannot publish as the owning node is already disposed";
+        }
+        else
+        {
+          MessageInternals msgInternals = MessageTypeSupportHelper.AsMessageInternals(msg, nameof(msg));
+          msgInternals.WriteNativeMessage();
+          Utils.CheckReturnEnum(NativeRcl.rcl_publish(ref publisherHandle, msgInternals.Handle, IntPtr.Zero));
           return;
         }
-
-        MessageInternals msgInternals = MessageTypeSupportHelper.AsMessageInternals(msg, nameof(msg));
-        msgInternals.WriteNativeMessage();
-        Utils.CheckReturnEnum(NativeRcl.rcl_publish(ref publisherHandle, msgInternals.Handle, IntPtr.Zero));
       }
+
+      // Log after releasing the publisher lock: an application log callback may call Shutdown or
+      // Dispose, which take the wait-set lock before this lock.
+      logger.LogWarning(warning);
     }
   }
 }

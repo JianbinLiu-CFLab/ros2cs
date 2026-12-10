@@ -1,0 +1,16 @@
+// Copyright (c) 2026 Jianbin Liu.
+// SPDX-License-Identifier: Apache-2.0
+
+module ros2cs_abi_test_interfaces {
+  module msg {
+    struct WidthProbe {
+      char scalar_char;
+      char char_array[3];
+      sequence<char> char_sequence;
+      long double scalar_long_double;
+      long double long_double_array[2];
+      sequence<long double> long_double_sequence;
+      sequence<long double, 4> bounded_long_double;
+    };
+  };
+};
