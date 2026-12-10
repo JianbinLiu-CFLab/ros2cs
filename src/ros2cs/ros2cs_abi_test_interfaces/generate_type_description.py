@@ -12,5 +12,5 @@ if __name__ == '__main__':
     args = parser.parse_args()
 
     # Some ROSIDL versions bind LONG_DOUBLE to 'long', while the parser emits 'long double'.
-    FIELD_VALUE_TYPE_NAMES.setdefault('long double', 'LONG_DOUBLE')
+    FIELD_VALUE_TYPE_NAMES.setdefault('long double', 'FIELD_TYPE_LONG_DOUBLE')
     generate_type_hash(args.generator_arguments_file)
