@@ -49,8 +49,10 @@ include_path = "/".join(include_parts)
 def is_long_double(type_, _basic_type=BasicType):
     return isinstance(type_, _basic_type) and type_.typename == 'long double'
 
-def c_bridge_type(type_, _is_long_double=is_long_double, _get_c_type=get_c_type):
+def c_bridge_type(type_, _is_long_double=is_long_double, _get_c_type=get_c_type, _basic_type=BasicType):
     # .NET has no long double, so bridge functions exchange long double values as double.
+    if isinstance(type_, _basic_type) and type_.typename == 'char':
+        return 'uint8_t'
     return 'double' if _is_long_double(type_) else _get_c_type(type_)
 have_not_included_string = True
 have_not_included_arrays = True
@@ -142,7 +144,7 @@ bool @(msg_typename)_native_write_field_@(member.name)(@(c_bridge_type(member.ty
   if (size_changed && previous_sequence_capacity != 0)
   {
     // Supports reusing the same native message by releasing the old sequence before reinitializing.
-    rosidl_runtime_c__@(member.type.value_type.typename)__Sequence__fini(&ros_message->@(member.name));
+    rosidl_runtime_c__@(get_primitive_sequence_name(member.type.value_type))__Sequence__fini(&ros_message->@(member.name));
   }
   if (size_changed)
   {
@@ -152,7 +154,7 @@ bool @(msg_typename)_native_write_field_@(member.name)(@(c_bridge_type(member.ty
       ros_message->@(member.name).size = 0;
       ros_message->@(member.name).capacity = 0;
     }
-    else if (!rosidl_runtime_c__@(member.type.value_type.typename)__Sequence__init(&ros_message->@(member.name), size))
+    else if (!rosidl_runtime_c__@(get_primitive_sequence_name(member.type.value_type))__Sequence__init(&ros_message->@(member.name), size))
       return false;
   }
   @(get_c_type(member.type.value_type)) *dest = ros_message->@(member.name).data;

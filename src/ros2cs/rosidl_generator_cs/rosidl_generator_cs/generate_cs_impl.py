@@ -62,6 +62,7 @@ def generate_cs(generator_arguments_file, typesupport_impls, cs_build_tool):
         'get_dotnet_type' : get_dotnet_type,
         'constant_value_to_dotnet' : constant_value_to_dotnet,
         'get_c_type' : get_c_type,
+        'get_primitive_sequence_name': get_primitive_sequence_name,
         'get_marshal_type' : get_marshal_type,
         'get_marshal_array_type' : get_marshal_array_type,
         'get_csbuild_tool': cs_build_tool
@@ -103,6 +104,10 @@ def get_c_type(type_):
     if isinstance(type_, AbstractGenericString):
         return 'const char *'
     return idl_type_to_c(type_)
+
+
+def get_primitive_sequence_name(type_):
+    return type_.typename.replace(' ', '_')
 
 
 BASIC_IDL_TYPES_TO_MARSHAL = {

@@ -30,6 +30,7 @@ if(BUILD_TESTING)
   find_package(std_msgs REQUIRED)
   find_package(test_msgs REQUIRED)
   find_package(example_interfaces REQUIRED)
+  find_package(ros2cs_abi_test_interfaces REQUIRED)
 
   set(DOTNET_OUTPUT_PATH
     ${CSHARP_BUILDER_OUTPUT_PATH}/${CSHARP_TARGET_FRAMEWORK}/
@@ -91,6 +92,7 @@ if(BUILD_TESTING)
       ${std_msgs_ASSEMBLIES_DLL}
       ${test_msgs_ASSEMBLIES_DLL}
       ${example_interfaces_ASSEMBLIES_DLL}
+      ${ros2cs_abi_test_interfaces_ASSEMBLIES_DLL}
   )
 
   set(TESTS_SRC

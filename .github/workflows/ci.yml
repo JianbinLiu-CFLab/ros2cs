@@ -382,8 +382,25 @@ jobs:
             echo "$broken"
             missing=1
           fi
-          # ELF closure with only the standalone directory on the search path: every DT_NEEDED entry
-          # must resolve into the directory or the base system, never into a ROS install or the workspace.
+          relocated=$(mktemp -d)
+          trap 'rm -rf "$relocated"' EXIT
+          cp -a "$standalone/." "$relocated/"
+
+          # The final packaged libraries carry their own $ORIGIN RUNPATH.
+          if ! find "$relocated" -maxdepth 1 -type f -name '*.so*' -print0 |
+            while IFS= read -r -d '' lib; do
+              tags=$(readelf -d "$lib") || exit 2
+              if ! grep -F '(RUNPATH)' <<<"$tags" | grep -Fq '[$ORIGIN]' ||
+                grep -Fq '(RPATH)' <<<"$tags"; then
+                echo "Expected only DT_RUNPATH=\$ORIGIN in $lib" >&2
+                exit 1
+              fi
+            done; then
+            missing=1
+          fi
+
+          # Resolve the copied libraries with a clean environment so only ELF search paths and
+          # the base system supply their dependencies.
           check_closure() {
             local dir="$1" log="$2"
 
@@ -391,7 +408,7 @@ jobs:
               sort -z |
               while IFS= read -r -d '' lib; do
                 echo "==> $lib"
-                env -i PATH=/usr/bin:/bin LD_LIBRARY_PATH="$dir" \
+                env -i PATH=/usr/bin:/bin \
                   ldd "$lib" || exit 2
               done >"$log" 2>&1; then
               echo "ELF inspection failed in $dir" >&2
@@ -433,22 +450,32 @@ jobs:
             [ -z "$unresolved" ] && [ -z "$leaked" ]
           }
           closure_log=/tmp/ros2cs-standalone-ldd.log
-          if ! check_closure "$standalone" "$closure_log"; then
+          if ! check_closure "$relocated" "$closure_log"; then
             missing=1
           fi
           echo "Libraries resolved outside the standalone directory:"
-          awk -v dir="$standalone/" '$2 == "=>" && index($3, dir) != 1 { print "  " $1 " => " $3 }' "$closure_log" | sort -u
+          awk -v dir="$relocated/" '$2 == "=>" && index($3, dir) != 1 { print "  " $1 " => " $3 }' "$closure_log" | sort -u
+          if ! (cd / && env -i PATH=/usr/bin:/bin python3 - "$relocated" <<'PY'
+          import ctypes
+          import os
+          import sys
+
+          for library in ("librcl.so", "librmw_fastrtps_cpp.so"):
+              ctypes.CDLL(os.path.join(sys.argv[1], library), mode=os.RTLD_NOW)
+              print("Standalone load PASS:", library)
+          PY
+          ); then
+            missing=1
+          fi
           # Negative check: removing a core ROSIDL library must
           # produce an actual unresolved dependency.
 
-          negative=$(mktemp -d)
-          cp -a "$standalone/." "$negative/"
-          rm -f "$negative"/librmw_dds_common__rosidl_generator_c.so*
+          rm -f "$relocated"/librmw_dds_common__rosidl_generator_c.so*
 
           negative_log=/tmp/ros2cs-standalone-negative-ldd.log
           negative_status=0
 
-          check_closure "$negative" "$negative_log" \
+          check_closure "$relocated" "$negative_log" \
             || negative_status=$?
 
           if [ "$negative_status" -eq 1 ] &&
@@ -463,5 +490,4 @@ jobs:
             missing=1
           fi
 
-          rm -rf "$negative"
           exit "$missing"

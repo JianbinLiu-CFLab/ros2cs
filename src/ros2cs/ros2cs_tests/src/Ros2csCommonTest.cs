@@ -474,6 +474,41 @@ namespace ROS2.Test
             }
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void UnixInvalidConfiguredPathKeepsItsLoadError(bool danglingLink)
+        {
+            RequireLinux();
+            string directory = CreateTemporaryDirectory("ros2cs_unix_invalid_candidate");
+            try
+            {
+                string candidate = Path.Combine(directory, "librcutils.so");
+                if (danglingLink)
+                {
+                    File.CreateSymbolicLink(candidate, Path.Combine(directory, "missing-target.so"));
+                }
+                else
+                {
+                    string nonDirectory = Path.Combine(directory, "not-a-directory");
+                    File.WriteAllText(nonDirectory, "");
+                    candidate = Path.Combine(nonDirectory, "librcutils.so");
+                }
+                GlobalVariables.SetLoaderSettings(false, "", Path.GetDirectoryName(candidate) + Path.DirectorySeparatorChar);
+                var loader = (DllLoadUtils)new DllLoadUtilsUnix();
+
+                var error = Assert.Throws<UnsatisfiedLinkError>(() =>
+                {
+                    IntPtr handle = loader.LoadLibraryNoSuffix("rcutils");
+                    loader.FreeLibrary(handle);
+                });
+                Assert.That(error.Message, Does.StartWith(candidate));
+            }
+            finally
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+
         [Test]
         public void WindowsAbsolutePathCandidateResolvesSameDirectoryDependencyAtLongPath()
         {

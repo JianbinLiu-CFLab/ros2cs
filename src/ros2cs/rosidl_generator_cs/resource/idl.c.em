@@ -35,7 +35,7 @@ TEMPLATE(
     'msg.c.em',
     package_name=package_name, interface_path=interface_path,
     message=message, include_parts=include_parts,
-    get_c_type=get_c_type)
+    get_c_type=get_c_type, get_primitive_sequence_name=get_primitive_sequence_name)
 }@
 
 @[end for]@
@@ -54,7 +54,7 @@ TEMPLATE(
     'srv.c.em',
     package_name=package_name, interface_path=interface_path,service=service,
     message=service.request_message, include_parts=include_parts,
-    get_c_type=get_c_type)
+    get_c_type=get_c_type, get_primitive_sequence_name=get_primitive_sequence_name)
 }@
 
 @{
@@ -62,7 +62,7 @@ TEMPLATE(
     'srv.c.em',
     package_name=package_name, interface_path=interface_path,service=service,
     message=service.response_message, include_parts=include_parts,
-    get_c_type=get_c_type)
+    get_c_type=get_c_type, get_primitive_sequence_name=get_primitive_sequence_name)
 }@
 @[end for]@
 @[end if]@

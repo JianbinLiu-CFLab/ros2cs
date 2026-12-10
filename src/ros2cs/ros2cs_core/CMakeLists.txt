@@ -527,19 +527,23 @@ if(STANDALONE_BUILD)
         endif()
       endforeach()
 
-      # rpath for each standalone lib must be updated so all the libs will see each other
-      # Only $ORIGIN: a "." entry would make the process working directory a library search location.
-      install(CODE 
-        "execute_process(COMMAND find ${CMAKE_INSTALL_PREFIX}/standalone -name *.so -exec patchelf --set-rpath $ORIGIN {} \;)"
-      )
-      # soversion files as well
-      install(CODE 
-        "execute_process(COMMAND find ${CMAKE_INSTALL_PREFIX}/standalone -name *.so.* -exec patchelf --set-rpath $ORIGIN {} \;)"
-      )
-      # as well as custom resources
-      install(CODE 
-        "execute_process(COMMAND find ${CMAKE_INSTALL_PREFIX}/resources -name *.so -exec patchelf --set-rpath $ORIGIN {} \;)"
-      )
+      # patchelf writes DT_RUNPATH. Each library resolves its own direct dependencies beside itself.
+      install(CODE "set(_patchelf \"${PATCHELF}\")")
+      install(CODE [[
+        file(GLOB_RECURSE _standalone_libraries
+          "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/standalone/*.so"
+          "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/standalone/*.so.*"
+          "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/resources/*.so"
+        )
+        foreach(_library IN LISTS _standalone_libraries)
+          if(NOT IS_SYMLINK "${_library}")
+            execute_process(
+              COMMAND "${_patchelf}" --set-rpath "$ORIGIN" "${_library}"
+              COMMAND_ERROR_IS_FATAL ANY
+            )
+          endif()
+        endforeach()
+      ]])
     endif()
   endmacro()
 

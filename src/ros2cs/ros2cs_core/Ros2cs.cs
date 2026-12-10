@@ -497,7 +497,10 @@ namespace ROS2
     /// Checks for name uniqueness. Throws if name is not unique or Ok() is not true. </remarks>
     /// <param name="nodeName"> A valid node name, which will be first checked for uniqueness,
     /// then validated inside rcl according to naming rules (will throw exception if invalid). </param>
-    /// <returns> INode interface, which can be used to create subs and pubs </returns>
+    /// <returns>
+    /// The registered node. A concurrent <see cref="Shutdown"/> or a logging callback that
+    /// calls <see cref="Shutdown"/> can dispose the node before this method returns.
+    /// </returns>
     public static INode CreateNode(string nodeName)
     {
       return CreateNodeCore(nodeName, NodeOptions.Default);
@@ -509,7 +512,10 @@ namespace ROS2
     /// <param name="nodeName"> A valid node name, which will be first checked for uniqueness,
     /// then validated inside rcl according to naming rules (will throw exception if invalid). </param>
     /// <param name="options"> Options applied to native node defaults before creation. </param>
-    /// <returns> INode interface, which can be used to create subs and pubs </returns>
+    /// <returns>
+    /// The registered node. A concurrent <see cref="Shutdown"/> or a logging callback that
+    /// calls <see cref="Shutdown"/> can dispose the node before this method returns.
+    /// </returns>
     public static INode CreateNode(string nodeName, NodeOptions options)
     {
       if (options == null)

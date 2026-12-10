@@ -138,6 +138,12 @@ class AbiWidthRenderingTest(unittest.TestCase):
         self.assertIn("dest[i] = (long double)value[i];", self.msg_c)
         self.assertIn("dest[i] = (long double)value[i];", self.srv_c)
 
+    def test_long_double_sequences_use_rosidl_c_symbols(self):
+        for c_source in (self.msg_c, self.srv_c):
+            self.assertIn("rosidl_runtime_c__long_double__Sequence__init", c_source)
+            self.assertIn("rosidl_runtime_c__long_double__Sequence__fini", c_source)
+            self.assertNotIn("rosidl_runtime_c__long double__Sequence", c_source)
+
     def test_long_double_array_reads_use_native_copy(self):
         for member in ("long_double_array", "long_double_sequence", "bounded_long_double"):
             with self.subTest(member=member):
