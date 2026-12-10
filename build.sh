@@ -10,6 +10,7 @@
 # - Defaulted Linux/macOS builds to Ninja and made the colcon event handler configurable.
 # - Added build evidence metadata and a default install-base distro guard.
 # - Isolated default build/install bases per ROS_DISTRO to prevent cross-distro DLL shadowing.
+# - Removed the current-directory entry from the shared-library RPATH.
 
 set -euo pipefail
 
@@ -199,7 +200,8 @@ CMAKE_ARGS=(
   -DSTANDALONE_BUILD="$STANDALONE"
   -DBUILD_TESTING="$TESTS"
   # $ORIGIN-relative RPATH keeps install trees relocatable; old-style RPATH is used so transitive native dependencies resolve beside generated libraries.
-  -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-rpath,'\$ORIGIN',-rpath=.,--disable-new-dtags"
+  # No "." entry: it would make the process working directory a library search location.
+  -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-rpath,'\$ORIGIN',--disable-new-dtags"
 )
 
 if [ -n "${COLCON_PYTHON_EXECUTABLE:-}" ]; then

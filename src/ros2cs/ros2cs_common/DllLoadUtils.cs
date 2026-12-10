@@ -25,6 +25,7 @@
 // - Unified Windows exact loads: GetFileAttributesW probe, LoadLibraryExW with LOAD_WITH_ALTERED_SEARCH_PATH,
 //   module identity checks under one loader lock, and structured NativeLibraryLoadError results.
 // - Ran logger callbacks outside the Windows loader lock and held a module reference during identity checks.
+// - Limited the Unix/macOS bare-name fallback to configured files that do not exist.
 
 // Based on http://dimitry-i.blogspot.com.es/2013/01/mononet-how-to-dynamically-load-native.html
 
@@ -923,15 +924,15 @@ namespace ROS2
       string dlopenSearchString = libraryPath;
       Ros2csLogger.GetInstance().LogDebug(() => "Loading lib: " + dlopenSearchString);
       IntPtr ptr = dlopen(dlopenSearchString, RTLD_NOW);
-      if (ptr == IntPtr.Zero) {
-        if (!String.IsNullOrEmpty(absolutePath)) {
-          // Fallback - look for library in default paths
-          var errPtr = dlerror ();
-          Ros2csLogger.GetInstance().LogDebug(() => "Could not find " + dlopenSearchString + ": " + Marshal.PtrToStringAnsi (errPtr) + ". Fallback to " + libraryFileName);
-          dlopenSearchString = libraryFileName;
-          ptr = dlopen(dlopenSearchString, RTLD_NOW);
-        }
-      }      
+      // Fall back to the default search only when the configured file is absent. A file that exists but
+      // fails to load (invalid image, missing dependency) must not be replaced by a same-named library
+      // from the ambient search path; its dlopen error is reported instead.
+      if (ptr == IntPtr.Zero && !String.IsNullOrEmpty(absolutePath) && !File.Exists(libraryPath)) {
+        var errPtr = dlerror ();
+        Ros2csLogger.GetInstance().LogDebug(() => "Could not find " + dlopenSearchString + ": " + Marshal.PtrToStringAnsi (errPtr) + ". Fallback to " + libraryFileName);
+        dlopenSearchString = libraryFileName;
+        ptr = dlopen(dlopenSearchString, RTLD_NOW);
+      }
       if (ptr == IntPtr.Zero) {
         var errPtr = dlerror ();
         string detail = Marshal.PtrToStringAnsi (errPtr);
@@ -1042,13 +1043,14 @@ namespace ROS2
       string dlopenSearchString = libraryPath;
       Ros2csLogger.GetInstance().LogDebug(() => "Loading lib: " + dlopenSearchString);
       IntPtr ptr = dlopen(dlopenSearchString, RTLD_NOW);
-      if (ptr == IntPtr.Zero) {
-        if (!String.IsNullOrEmpty(absolutePath)) {
-          var errPtr = dlerror ();
-          Ros2csLogger.GetInstance().LogDebug(() => "Could not find " + dlopenSearchString + ": " + Marshal.PtrToStringAnsi (errPtr) + ". Fallback to " + libraryFileName);
-          dlopenSearchString = libraryFileName;
-          ptr = dlopen(dlopenSearchString, RTLD_NOW);
-        }
+      // Fall back to the default search only when the configured file is absent. A file that exists but
+      // fails to load (invalid image, missing dependency) must not be replaced by a same-named library
+      // from the ambient search path; its dlopen error is reported instead.
+      if (ptr == IntPtr.Zero && !String.IsNullOrEmpty(absolutePath) && !File.Exists(libraryPath)) {
+        var errPtr = dlerror ();
+        Ros2csLogger.GetInstance().LogDebug(() => "Could not find " + dlopenSearchString + ": " + Marshal.PtrToStringAnsi (errPtr) + ". Fallback to " + libraryFileName);
+        dlopenSearchString = libraryFileName;
+        ptr = dlopen(dlopenSearchString, RTLD_NOW);
       }
       if (ptr == IntPtr.Zero) {
         var errPtr = dlerror ();

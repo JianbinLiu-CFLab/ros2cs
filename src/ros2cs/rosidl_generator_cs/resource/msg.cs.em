@@ -9,6 +9,7 @@
 @#  - Marshalled narrow strings as explicit UTF-8 and rejected null, NUL-containing, unencodable
 @#    and failed string assignments.
 @#  - Loaded the RMW typesupport backend through ros2cs before returning the type support handle.
+@#  - Read char arrays through bytes and long double arrays through a native element-wise copy.
 @#
 @# Included from rosidl_generator_cs/resource/idl.cs.em
 @#
@@ -208,6 +209,17 @@ public class @(message_class) : @(internals_interface), @(parent_interface)
       @(get_dotnet_type(member.type)) values,
       int array_size,
       IntPtr messageHandle);
+@[      if member.type.value_type.typename == 'long double']@
+
+  // long double storage is wider than double on some ABIs; native code converts each element.
+  [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+  [return: MarshalAs(UnmanagedType.I1)]
+  internal delegate bool NativeCopyField@(get_field_name(member.type, member.name, message_class))Type(
+      [In, Out] double[] values,
+      int array_size,
+      IntPtr messageHandle);
+  private static NativeCopyField@(get_field_name(member.type, member.name, message_class))Type native_copy_field_@(member.name) = null;
+@[      end if]@
 @[    elif isinstance(member.type.value_type, AbstractString)]@
   [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
   internal delegate IntPtr NativeReadField@(get_field_name(member.type, member.name, message_class))Type(
@@ -416,6 +428,15 @@ public class @(message_class) : @(internals_interface), @(parent_interface)
     @(message_class).native_write_field_@(member.name) =
       (NativeWriteField@(get_field_name(member.type, member.name, message_class))Type)Marshal.GetDelegateForFunctionPointer(
       native_write_field_@(member.name)_ptr, typeof(NativeWriteField@(get_field_name(member.type, member.name, message_class))Type));
+@[    if isinstance(member.type, AbstractNestedType) and isinstance(member.type.value_type, BasicType) and \
+         member.type.value_type.typename == 'long double']@
+
+    IntPtr native_copy_field_@(member.name)_ptr =
+      GetRequiredProcAddress(nativelibrary, nativeLibraryName, "@(c_full_name)_native_copy_field_@(member.name)");
+    @(message_class).native_copy_field_@(member.name) =
+      (NativeCopyField@(get_field_name(member.type, member.name, message_class))Type)Marshal.GetDelegateForFunctionPointer(
+      native_copy_field_@(member.name)_ptr, typeof(NativeCopyField@(get_field_name(member.type, member.name, message_class))Type));
+@[    end if]@
 @[  elif isinstance(member.type, (NamedType, NamespacedType))]@
     IntPtr native_get_nested_message_handle_@(member.name)_ptr =
       GetRequiredProcAddress(nativelibrary, nativeLibraryName, "@(c_full_name)_native_get_nested_message_handle_@(member.name)");
@@ -589,7 +610,13 @@ public class @(message_class) : @(internals_interface), @(parent_interface)
         @(get_field_name(member.type, member.name, message_class)) = new @(get_dotnet_type(member.type.value_type))[arraySize];
       }
 @[    end if]@
-@[    if get_marshal_array_type(member.type) == get_dotnet_type(member.type.value_type)]@
+@[    if member.type.value_type.typename == 'long double']@
+      if (arraySize != 0 &&
+          !native_copy_field_@(member.name)(@(get_field_name(member.type, member.name, message_class)), arraySize, handle))
+      {
+        throw new System.InvalidOperationException("Error copying field for @(member.name)");
+      }
+@[    elif get_marshal_array_type(member.type) == get_dotnet_type(member.type.value_type)]@
       if (arraySize != 0)
       {
         int start = 0;

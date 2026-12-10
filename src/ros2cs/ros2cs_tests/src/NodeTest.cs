@@ -18,6 +18,7 @@
 // - Added coverage for disposed node create-entity behavior.
 // - Added node-owned entity disposal and stale-node pruning coverage.
 // - Added opt-in NodeOptions creation coverage.
+// - Added coverage for rejected-publish warnings logged outside the publisher lock.
 
 using System;
 using System.Collections.Generic;
@@ -99,6 +100,40 @@ namespace ROS2.Test
                 using var msg = new std_msgs.msg.Bool();
                 publisher.Publish(msg);
             }
+        }
+
+        [Test]
+        public void RejectedPublishLogsWithoutHoldingThePublisherLock()
+        {
+            Publisher<std_msgs.msg.Bool> publisher = node.CreatePublisher<std_msgs.msg.Bool>("rejected_publish_topic");
+            publisher.Dispose();
+            using var msg = new std_msgs.msg.Bool();
+            LogLevel previousLevel = Ros2csLogger.LogLevel;
+            bool? disposeCompleted = null;
+            try
+            {
+                Ros2csLogger.LogLevel = LogLevel.WARNING;
+                Ros2csLogger.SetCallback(LogLevel.WARNING, _ =>
+                {
+                    if (disposeCompleted != null)
+                    {
+                        return;
+                    }
+                    // Dispose takes the wait-set lock and then the publisher lock, like Shutdown does.
+                    var disposer = new Thread(() => publisher.Dispose());
+                    disposer.Start();
+                    disposeCompleted = disposer.Join(TimeSpan.FromSeconds(5));
+                });
+
+                publisher.Publish(msg);
+            }
+            finally
+            {
+                Ros2csLogger.SetCallback(LogLevel.WARNING, null);
+                Ros2csLogger.LogLevel = previousLevel;
+            }
+
+            Assert.That(disposeCompleted, Is.True, "the warning callback must not run under the publisher lock");
         }
 
         [Test]

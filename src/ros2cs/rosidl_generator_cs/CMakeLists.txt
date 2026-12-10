@@ -17,6 +17,7 @@
 # Modifications by Jianbin Liu:
 # - Added generator entrypoint tests for import, failure, and CMake naming contracts.
 # - Registered clean generation wrapper coverage in the package test suite.
+# - Added template rendering coverage for IDL char and long double element widths.
 
 cmake_minimum_required(VERSION 3.22)
 
@@ -58,4 +59,5 @@ install(
 if(BUILD_TESTING)
   ament_add_pytest_test(test_generator_entrypoints test/test_generator_entrypoints.py)
   ament_add_pytest_test(test_native_template_safety test/test_native_template_safety.py)
+  ament_add_pytest_test(test_abi_width_rendering test/test_abi_width_rendering.py)
 endif()

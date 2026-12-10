@@ -23,6 +23,7 @@
 // - Propagates native node option finalization failures during explicit disposal.
 // - Added opt-in node options while keeping default creation behavior unchanged.
 // - Reports native release outcomes through TryDispose; a failed release is terminal and never repeated.
+// - Moved the "Node initialized" log out of the constructor so it runs after registration.
 
 using System;
 using System.Diagnostics;
@@ -127,7 +128,7 @@ namespace ROS2
         }
         Utils.ThrowCollectedExceptions(exceptions);
       }
-      logger.LogInfo("Node initialized");
+      // Ros2cs.CreateNodeCore logs after registering this node and releasing the global lock.
     }
 
     /// <summary> Finalizer supporting IDisposable model </summary>
