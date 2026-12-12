@@ -11,6 +11,20 @@ permissions:
   contents: read
 
 jobs:
+  windows-openssl-resolver:
+    name: Windows standalone OpenSSL resolver
+    runs-on: windows-2025
+    steps:
+      - name: Checkout ros2cs
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Test the production OpenSSL resolver
+        working-directory: ${{ runner.temp }}
+        run: cmake -P "$env:GITHUB_WORKSPACE/src/ros2cs/ros2cs_core/test/windows_standalone_openssl.cmake"
+
+
   ros2cs-tests:
     name: ${{ matrix.distro }} ros2cs tests
     runs-on: ubuntu-24.04
