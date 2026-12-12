@@ -125,6 +125,16 @@ By default, Windows build process generates standalone libraries in
 `install-$ROS_DISTRO/standalone` (for example, `install-jazzy/standalone`).
 You can disable this feature by setting CMake option `STANDALONE_BUILD` to `OFF`.
 
+The standalone Windows build selects OpenSSL 1.1 for Humble and OpenSSL 3 for
+Jazzy and Lyrical. CMake selects `libssl` and `libcrypto` from the same directory
+in the selected ROS installation, including its Pixi environment. Configuration
+stops if the pair is incomplete or an existing CMake cache points at a different
+copy. Use a fresh build directory when CMake reports a stale cache.
+
+The Windows standalone OpenSSL resolver CI job runs the production CMake
+resolver against fixture installations. It covers the supported DLL pairs,
+other OpenSSL copies on `PATH`, incomplete pairs, stale cache entries, and Pixi selection.
+
 To run standalone application you must deploy it with libraries from both
 `install-$ROS_DISTRO/bin` and `install-$ROS_DISTRO/standalone`.
 
