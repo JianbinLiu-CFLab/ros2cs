@@ -643,8 +643,15 @@ if(STANDALONE_BUILD)
   install_standalone_dependencies()
 
   if(WIN32)
-    get_standalone_third_party_dependencies(openssl_ssl libssl-3-x64.dll libssl-1_1-x64.dll)
-    get_standalone_third_party_dependencies(openssl_crypto libcrypto-3-x64.dll libcrypto-1_1-x64.dll)
+    if(ros2_distro MATCHES "^(humble|jazzy|lyrical)$")
+      include(cmake/WindowsStandaloneOpenSSL.cmake)
+      get_filename_component(openssl_ros_root "${rcl_DIR}/../../.." REALPATH)
+      ros2cs_select_windows_openssl("${ros2_distro}" "${openssl_ros_root}" selected_ssl selected_crypto)
+      list(APPEND REQ_THIRD_PARTY_STANDALONE_LIBS "${selected_ssl}" "${selected_crypto}")
+    else()
+      get_standalone_third_party_dependencies(openssl_ssl libssl-3-x64.dll libssl-1_1-x64.dll)
+      get_standalone_third_party_dependencies(openssl_crypto libcrypto-3-x64.dll libcrypto-1_1-x64.dll)
+    endif()
 
     # The VC++ runtime must be at least as new as the toolset that built the shipped binaries.
     # The ROS install carries an older one, so take it from the active toolset's redist directory.
