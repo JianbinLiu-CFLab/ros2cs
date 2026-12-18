@@ -28,6 +28,7 @@
 // - Limited the Unix/macOS bare-name fallback to configured files that do not exist.
 // - Replaced the Windows bare-name LoadLibraryW fallback with an exact search of the application
 //   directory, the system directory and fully qualified PATH entries, excluding the current directory.
+//   Its imports keep the standard search order of the previous fallback below MAX_PATH.
 
 // Based on http://dimitry-i.blogspot.com.es/2013/01/mononet-how-to-dynamically-load-native.html
 
@@ -662,7 +663,7 @@ namespace ROS2
     /// Load one exact extended-length path and verify that the process holds exactly this module
     /// under its file name.
     /// </summary>
-    private static IntPtr LoadExactLibrary(string candidatePath)
+    private static IntPtr LoadExactLibrary(string candidatePath, uint loadFlags = LoadWithAlteredSearchPath)
     {
       string moduleName = GetFileName(candidatePath);
       // Logger callbacks are application code, so they never run under the loader lock.
@@ -677,7 +678,7 @@ namespace ROS2
             "; remove the conflicting library or restart the process");
         }
 
-        IntPtr handle = LoadLibraryExW(candidatePath, IntPtr.Zero, LoadWithAlteredSearchPath);
+        IntPtr handle = LoadLibraryExW(candidatePath, IntPtr.Zero, loadFlags);
         if (handle == IntPtr.Zero)
         {
           throw new NativeLibraryLoadError(candidatePath, NativeLibraryLoadStage.Load, Marshal.GetLastWin32Error());
@@ -719,7 +720,11 @@ namespace ROS2
         string skipReason;
         if (ProbeSearchCandidate(candidate, out skipReason))
         {
-          return LoadExactLibrary(candidate);
+          // Imports keep the standard search order (PATH order) of the previous LoadLibraryW fallback,
+          // so a host that prepends its plugin directory to PATH still provides them. That search cannot
+          // resolve imports from a directory at or above MAX_PATH, so those load with the altered search path.
+          bool extendedLength = candidate.StartsWith(@"\\?\", StringComparison.Ordinal);
+          return LoadExactLibrary(candidate, extendedLength ? LoadWithAlteredSearchPath : 0u);
         }
         if (skipReason != null)
         {

@@ -614,6 +614,43 @@ namespace ROS2.Test
             }
         }
 
+        // R2FU overlay builds prepend the plugin directory to PATH and rely on it to provide imports of ROS libraries.
+        [Test]
+        public void WindowsBareNameFallbackResolvesImportsInPathOrder()
+        {
+            RequireWindows();
+            Assume.That(TestNativeMethods.GetModuleHandleW(LongPathNativeFixture.DependencyFileName), Is.EqualTo(IntPtr.Zero));
+            string library = PrepareDependencyFixture(Path.Combine(LongPathNativeFixture.ShortDirectory, "import-order-library"), true);
+            string dependency = Path.Combine(LongPathNativeFixture.ShortDirectory, "import-order-dependency");
+            Directory.CreateDirectory(dependency);
+            File.Copy(
+                Path.Combine(LongPathNativeFixture.SourceDirectory, LongPathNativeFixture.DependencyFileName),
+                Path.Combine(dependency, LongPathNativeFixture.DependencyFileName),
+                true);
+            string previousPath = Environment.GetEnvironmentVariable("PATH");
+            Environment.SetEnvironmentVariable("PATH", dependency + ";" + library + ";" + previousPath);
+            var loader = (DllLoadUtils)new DllLoadUtilsWindowsDesktop();
+            try
+            {
+                IntPtr handle = loader.LoadLibraryNoSuffix(LongPathNativeFixture.DependentStem);
+                try
+                {
+                    AssertModulePath(handle, Path.Combine(library, LongPathNativeFixture.DependentFileName));
+                    AssertModulePath(
+                        TestNativeMethods.GetModuleHandleW(LongPathNativeFixture.DependencyFileName),
+                        Path.Combine(dependency, LongPathNativeFixture.DependencyFileName));
+                }
+                finally
+                {
+                    loader.FreeLibrary(handle);
+                }
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("PATH", previousPath);
+            }
+        }
+
         [Test]
         public void WindowsBareNameFallbackReportsSkippedSearchCandidates()
         {
