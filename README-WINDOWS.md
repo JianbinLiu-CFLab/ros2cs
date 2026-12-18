@@ -148,7 +148,17 @@ On Windows desktop, ros2cs loads its native libraries itself (`DllLoadUtilsWindo
 
 1. `GlobalVariables.absolutePath`, when set;
 2. each directory registered with `GlobalVariables.RegisterNativeLibraryDirectory`, in registration order;
-3. a bare-name `LoadLibraryW`, which uses the default Windows search order including `PATH`.
+3. an exact candidate in the application directory, the system directory, then each fully qualified
+   `PATH` entry in order.
+
+Step 3 never searches the current directory. Empty, relative and drive-relative `PATH` entries are
+skipped, so a same-named DLL in the working directory cannot replace `rcl.dll` or a generated library in
+overlay mode. A name not found in any of these places fails with `UnsatisfiedLinkError`. Imports of a
+library found in step 3 are resolved by the Windows loader in its standard order, which searches the
+current directory after the system directories and then follows `PATH`;
+R2FU overlay builds rely on this to take message libraries from the plugin directory they prepend to
+`PATH`. A step 3 candidate of 260 characters or more resolves its imports from its own directory first.
+Keep every directory on `PATH` and every registered directory writable only by trusted accounts.
 
 A candidate found in step 1 or 2 is loaded as an exact extended-length path (`\\?\...`) with
 `LOAD_WITH_ALTERED_SEARCH_PATH`, so its imports resolve from its own directory first. ros2cs then checks

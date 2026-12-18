@@ -26,6 +26,9 @@
 //   module identity checks under one loader lock, and structured NativeLibraryLoadError results.
 // - Ran logger callbacks outside the Windows loader lock and held a module reference during identity checks.
 // - Limited the Unix/macOS bare-name fallback to configured files that do not exist.
+// - Replaced the Windows bare-name LoadLibraryW fallback with an exact search of the application
+//   directory, the system directory and fully qualified PATH entries, excluding the current directory.
+//   Its imports keep the standard search order of the previous fallback below MAX_PATH.
 
 // Based on http://dimitry-i.blogspot.com.es/2013/01/mononet-how-to-dynamically-load-native.html
 
@@ -85,8 +88,10 @@ namespace ROS2
     /// <remarks>
     /// Include the trailing directory separator, for example <c>/opt/ros/jazzy/lib/</c>.
     /// If the combined path does not identify an existing library, the loader retries
-    /// with the bare file name using the platform default search paths. On Windows, an
-    /// existing explicit candidate that fails to load is reported without a same-name fallback.
+    /// with the bare file name using the platform default search paths. On Windows, that
+    /// retry searches the application directory, the system directory and fully qualified
+    /// <c>PATH</c> entries, never the current directory. An existing explicit candidate that
+    /// fails to load is reported without a same-name fallback.
     /// </remarks>
     public static string absolutePath
     {
@@ -525,7 +530,10 @@ namespace ROS2
   /// Exact candidates (absolute path and registered directories) load through one path:
   /// extended-length name, <c>GetFileAttributesW</c> probe, <c>LoadLibraryExW</c> with
   /// <c>LOAD_WITH_ALTERED_SEARCH_PATH</c> so same-directory imports resolve from the library's
-  /// own directory, and module identity checks. Bare names keep the default search order.
+  /// own directory, and module identity checks. A name not found there is searched as exact
+  /// candidates in the application directory, the system directory and the fully qualified
+  /// <c>PATH</c> entries, in that order; the current directory and relative <c>PATH</c> entries
+  /// are never searched.
   /// All loads through this class are serialized by one lock.
   /// </remarks>
   public class DllLoadUtilsWindowsDesktop : DllLoadUtils {
@@ -536,9 +544,6 @@ namespace ROS2
     private const uint FileAttributeDirectory = 0x00000010;
     private const int ErrorFileNotFound = 2;
     private const int ErrorPathNotFound = 3;
-
-    [DllImport ("kernel32.dll", EntryPoint = "LoadLibraryW", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
-    private static extern IntPtr LoadLibraryW ([MarshalAs(UnmanagedType.LPWStr)] string fileName);
 
     [DllImport ("kernel32.dll", EntryPoint = "LoadLibraryExW", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
     private static extern IntPtr LoadLibraryExW ([MarshalAs(UnmanagedType.LPWStr)] string fileName, IntPtr file, uint flags);
@@ -658,7 +663,7 @@ namespace ROS2
     /// Load one exact extended-length path and verify that the process holds exactly this module
     /// under its file name.
     /// </summary>
-    private static IntPtr LoadExactLibrary(string candidatePath)
+    private static IntPtr LoadExactLibrary(string candidatePath, uint loadFlags = LoadWithAlteredSearchPath)
     {
       string moduleName = GetFileName(candidatePath);
       // Logger callbacks are application code, so they never run under the loader lock.
@@ -673,7 +678,7 @@ namespace ROS2
             "; remove the conflicting library or restart the process");
         }
 
-        IntPtr handle = LoadLibraryExW(candidatePath, IntPtr.Zero, LoadWithAlteredSearchPath);
+        IntPtr handle = LoadLibraryExW(candidatePath, IntPtr.Zero, loadFlags);
         if (handle == IntPtr.Zero)
         {
           throw new NativeLibraryLoadError(candidatePath, NativeLibraryLoadStage.Load, Marshal.GetLastWin32Error());
@@ -706,17 +711,122 @@ namespace ROS2
 
     private static IntPtr LoadByName(string libraryName)
     {
-      Ros2csLogger.GetInstance().LogDebug(() => "Loading library: " + libraryName);
-      lock (loadMutex)
+      string applicationDirectory = Path.GetDirectoryName(GetModulePath(IntPtr.Zero));
+      var skippedCandidates = new System.Collections.Generic.List<string>();
+      foreach (string directory in GetSearchDirectories(
+        applicationDirectory, Environment.SystemDirectory, Environment.GetEnvironmentVariable("PATH")))
       {
-        IntPtr handle = LoadLibraryW(libraryName);
-        if (handle == IntPtr.Zero)
+        string candidate = ToSearchCandidatePath(BuildRegisteredLibraryPath(directory, libraryName));
+        string skipReason;
+        if (ProbeSearchCandidate(candidate, out skipReason))
         {
-          int errorCode = Marshal.GetLastWin32Error();
-          throw new UnsatisfiedLinkError(libraryName + ": Win32 error " + errorCode + " (" + new Win32Exception(errorCode).Message + ")");
+          // Imports keep the standard search order (PATH order) of the previous LoadLibraryW fallback,
+          // so a host that prepends its plugin directory to PATH still provides them. That search cannot
+          // resolve imports from a directory at or above MAX_PATH, so those load with the altered search path.
+          bool extendedLength = candidate.StartsWith(@"\\?\", StringComparison.Ordinal);
+          return LoadExactLibrary(candidate, extendedLength ? LoadWithAlteredSearchPath : 0u);
         }
-        return handle;
+        if (skipReason != null)
+        {
+          skippedCandidates.Add(candidate + " (" + skipReason + ")");
+          Ros2csLogger.GetInstance().LogDebug(() => "Skipped library search candidate " + candidate + ": " + skipReason);
+        }
       }
+      throw new UnsatisfiedLinkError(libraryName +
+        ": not found in the configured directories, the application directory, the system directory or the fully qualified PATH entries" +
+        (skippedCandidates.Count == 0 ? "" : "; skipped candidates: " + String.Join("; ", skippedCandidates.ToArray())));
+    }
+
+    /// <summary>
+    /// Directories searched for a bare library name: the application directory, the system directory,
+    /// then each fully qualified <c>PATH</c> entry in order.
+    /// </summary>
+    /// <remarks>
+    /// Unlike <c>LoadLibraryW</c>, this never searches the current directory. Empty, relative,
+    /// drive-relative and malformed <c>PATH</c> entries are skipped, because they would resolve
+    /// against the current directory.
+    /// </remarks>
+    internal static string[] GetSearchDirectories(string applicationDirectory, string systemDirectory, string pathVariable)
+    {
+      var directories = new System.Collections.Generic.List<string>();
+      AddSearchDirectory(directories, applicationDirectory);
+      AddSearchDirectory(directories, systemDirectory);
+      foreach (string entry in (pathVariable ?? "").Split(';'))
+      {
+        AddSearchDirectory(directories, entry.Trim().Trim('"'));
+      }
+      return directories.ToArray();
+    }
+
+    private static void AddSearchDirectory(System.Collections.Generic.List<string> directories, string directory)
+    {
+      if (!IsFullyQualifiedPath(directory))
+      {
+        return;
+      }
+      try
+      {
+        directories.Add(Path.GetFullPath(directory));
+      }
+      catch (ArgumentException)
+      {
+      }
+      catch (NotSupportedException)
+      {
+      }
+      catch (PathTooLongException)
+      {
+      }
+    }
+
+    private static bool IsFullyQualifiedPath(string path)
+    {
+      if (String.IsNullOrEmpty(path))
+      {
+        return false;
+      }
+      if (path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal))
+      {
+        return true;
+      }
+      return path.Length >= 3 && Char.IsLetter(path[0]) && path[1] == ':' && (path[2] == '\\' || path[2] == '/');
+    }
+
+    /// <summary>
+    /// Use the plain path below MAX_PATH. The Windows loader keys modules by the path string, so an
+    /// extended-length name would map a second copy of a module that imports or the system already
+    /// loaded under its plain path.
+    /// </summary>
+    internal static string ToSearchCandidatePath(string extendedLengthPath)
+    {
+      string plain = StripExtendedLengthPrefix(extendedLengthPath);
+      return plain.Length < 260 ? plain : extendedLengthPath;
+    }
+
+    /// <summary>
+    /// Probe one search candidate. Unlike configured candidates, an unusable search candidate is skipped,
+    /// as the Windows loader skips it; <paramref name="skipReason"/> carries the Win32 error or the
+    /// directory case for diagnostics and stays null for a missing file.
+    /// </summary>
+    private static bool ProbeSearchCandidate(string candidatePath, out string skipReason)
+    {
+      skipReason = null;
+      uint attributes = GetFileAttributesW(candidatePath);
+      if (attributes == InvalidFileAttributes)
+      {
+        int error = Marshal.GetLastWin32Error();
+        if (!IsMissingCandidateError(error))
+        {
+          skipReason = "Win32 error " + error + " (" + new Win32Exception(error).Message + ")";
+        }
+        return false;
+      }
+      if ((attributes & FileAttributeDirectory) != 0)
+      {
+        skipReason = "the candidate is a directory";
+        return false;
+      }
+      return true;
     }
 
     private static string GetLoadedModulePath(string moduleName)

@@ -127,6 +127,18 @@ Historical/project ROS2 distribution targets:
 - _standalone_ (no ROS2 installation required on the target machine, e.g., your Unity3D simulation server). All required dependencies are installed and can be used e.g., as a complete set of Unity3D plugins.
 - _overlay_ (assuming existing (supported) ROS2 installation on the target machine). Only ros2cs libraries and generated messages are installed.
 
+### Security considerations
+
+- **ROS graph peers.** ros2cs converts every received message, service request and response into
+  managed objects before your callback runs. Unbounded strings and sequences are sized by the sender,
+  within the limits the RMW/DDS layer accepted. Like rclcpp and rclpy, ros2cs applies no message-size
+  budget of its own. For endpoints reachable from untrusted participants, isolate the ROS domain or
+  enable SROS2, prefer bounded IDL types, and configure the RMW/DDS maximum sample size.
+- **Native library resolution.** ros2cs loads native libraries from its configured directories first.
+  It then searches the platform paths: on Windows, the application directory, the system directory and
+  the fully qualified `PATH` entries, never the current directory (see `README-WINDOWS.md`). On Linux,
+  it uses the `dlopen` search order. Keep these directories writable only by trusted accounts.
+
 ## Building
 
 ### Generating custom messages
