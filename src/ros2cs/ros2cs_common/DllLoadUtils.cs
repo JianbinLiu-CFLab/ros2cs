@@ -711,17 +711,25 @@ namespace ROS2
     private static IntPtr LoadByName(string libraryName)
     {
       string applicationDirectory = Path.GetDirectoryName(GetModulePath(IntPtr.Zero));
+      var skippedCandidates = new System.Collections.Generic.List<string>();
       foreach (string directory in GetSearchDirectories(
         applicationDirectory, Environment.SystemDirectory, Environment.GetEnvironmentVariable("PATH")))
       {
         string candidate = ToSearchCandidatePath(BuildRegisteredLibraryPath(directory, libraryName));
-        if (IsExistingFile(candidate))
+        string skipReason;
+        if (ProbeSearchCandidate(candidate, out skipReason))
         {
           return LoadExactLibrary(candidate);
         }
+        if (skipReason != null)
+        {
+          skippedCandidates.Add(candidate + " (" + skipReason + ")");
+          Ros2csLogger.GetInstance().LogDebug(() => "Skipped library search candidate " + candidate + ": " + skipReason);
+        }
       }
       throw new UnsatisfiedLinkError(libraryName +
-        ": not found in the configured directories, the application directory, the system directory or the fully qualified PATH entries");
+        ": not found in the configured directories, the application directory, the system directory or the fully qualified PATH entries" +
+        (skippedCandidates.Count == 0 ? "" : "; skipped candidates: " + String.Join("; ", skippedCandidates.ToArray())));
     }
 
     /// <summary>
@@ -790,11 +798,30 @@ namespace ROS2
       return plain.Length < 260 ? plain : extendedLengthPath;
     }
 
-    /// <summary>Whether a search candidate is an existing file; any probe failure skips the candidate.</summary>
-    private static bool IsExistingFile(string candidatePath)
+    /// <summary>
+    /// Probe one search candidate. Unlike configured candidates, an unusable search candidate is skipped,
+    /// as the Windows loader skips it; <paramref name="skipReason"/> carries the Win32 error or the
+    /// directory case for diagnostics and stays null for a missing file.
+    /// </summary>
+    private static bool ProbeSearchCandidate(string candidatePath, out string skipReason)
     {
+      skipReason = null;
       uint attributes = GetFileAttributesW(candidatePath);
-      return attributes != InvalidFileAttributes && (attributes & FileAttributeDirectory) == 0;
+      if (attributes == InvalidFileAttributes)
+      {
+        int error = Marshal.GetLastWin32Error();
+        if (!IsMissingCandidateError(error))
+        {
+          skipReason = "Win32 error " + error + " (" + new Win32Exception(error).Message + ")";
+        }
+        return false;
+      }
+      if ((attributes & FileAttributeDirectory) != 0)
+      {
+        skipReason = "the candidate is a directory";
+        return false;
+      }
+      return true;
     }
 
     private static string GetLoadedModulePath(string moduleName)

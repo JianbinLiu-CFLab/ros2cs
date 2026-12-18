@@ -564,6 +564,7 @@ namespace ROS2.Test
         [Test]
         public void WindowsSearchDirectoriesKeepOnlyFullyQualifiedPathEntries()
         {
+            RequireWindows();
             string[] directories = DllLoadUtilsWindowsDesktop.GetSearchDirectories(
                 @"C:\app",
                 @"C:\Windows\System32",
@@ -577,9 +578,62 @@ namespace ROS2.Test
         [Test]
         public void WindowsSearchDirectoriesToleratesAMissingPathVariable()
         {
+            RequireWindows();
             CollectionAssert.AreEqual(
                 new[] { @"C:\app", @"C:\Windows\System32" },
                 DllLoadUtilsWindowsDesktop.GetSearchDirectories(@"C:\app", @"C:\Windows\System32", null));
+        }
+
+        [Test]
+        public void WindowsBareNameFallbackLoadsFromALongPathDirectoryWithItsDependency()
+        {
+            RequireWindows();
+            string directory = PrepareDependencyFixture(Path.Combine(LongPathNativeFixture.Directory, "path-search"), true);
+            Assert.That(directory.Length, Is.GreaterThan(260));
+            string previousPath = Environment.GetEnvironmentVariable("PATH");
+            Environment.SetEnvironmentVariable("PATH", directory + ";" + previousPath);
+            var loader = (DllLoadUtils)new DllLoadUtilsWindowsDesktop();
+            try
+            {
+                IntPtr handle = loader.LoadLibraryNoSuffix(LongPathNativeFixture.DependentStem);
+                try
+                {
+                    AssertModulePath(handle, Path.Combine(directory, LongPathNativeFixture.DependentFileName));
+                    var value = Marshal.GetDelegateForFunctionPointer<FixtureValue>(
+                        loader.GetProcAddress(handle, "ros2cs_long_path_native_dependent_value"));
+                    Assert.That(value(), Is.EqualTo(42));
+                }
+                finally
+                {
+                    loader.FreeLibrary(handle);
+                }
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("PATH", previousPath);
+            }
+        }
+
+        [Test]
+        public void WindowsBareNameFallbackReportsSkippedSearchCandidates()
+        {
+            RequireWindows();
+            const string stem = "ros2cs_missing_search_fixture";
+            string unusable = Path.Combine(LongPathNativeFixture.ShortDirectory, "search-candidate-directory");
+            Directory.CreateDirectory(Path.Combine(unusable, stem + ".dll"));
+            string previousPath = Environment.GetEnvironmentVariable("PATH");
+            Environment.SetEnvironmentVariable("PATH", unusable + ";" + previousPath);
+            var loader = (DllLoadUtils)new DllLoadUtilsWindowsDesktop();
+            try
+            {
+                var error = Assert.Throws<UnsatisfiedLinkError>(() => loader.LoadLibraryNoSuffix(stem));
+                Assert.That(error, Is.Not.InstanceOf<NativeLibraryLoadError>());
+                Assert.That(error.Message, Does.Contain("skipped candidates: " + Path.Combine(unusable, stem + ".dll") + " (the candidate is a directory)"));
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("PATH", previousPath);
+            }
         }
 
         [Test]
